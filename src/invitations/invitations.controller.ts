@@ -1,6 +1,6 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
-import { ApiBearerAuth, ApiHeader, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsIn } from 'class-validator';
+import { Body, Controller, Get, Headers, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { ApiBearerAuth, ApiHeader, ApiOkResponse, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
+import { IsIn, ValidateIf } from 'class-validator';
 import { AuthGuard } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
@@ -12,12 +12,41 @@ class RespondDto {
   action!: 'accept' | 'decline';
 }
 
+class PendingQueryDto {
+  @ValidateIf((_, value) => value !== undefined)
+  @IsIn(['pending'])
+  status?: 'pending';
+}
+
+class PendingInvitationDto {
+  @ApiProperty({ format: 'uuid' }) id!: string;
+  @ApiProperty() inviterName!: string;
+  @ApiProperty() purpose!: string;
+  @ApiProperty({ format: 'date-time' }) startsAt!: string;
+  @ApiProperty({ format: 'date-time' }) endsAt!: string;
+  @ApiProperty() displayTimezone!: string;
+  @ApiProperty({ format: 'date-time' }) expiresAt!: string;
+  @ApiProperty({ enum: ['pending'] }) status!: 'pending';
+}
+
+class PendingInvitationsDto {
+  @ApiProperty({ format: 'date-time' }) serverNow!: string;
+  @ApiProperty({ type: [PendingInvitationDto] }) items!: PendingInvitationDto[];
+}
+
 @ApiTags('Invitations')
 @ApiBearerAuth()
 @UseGuards(AuthGuard)
 @Controller()
 export class InvitationsController {
   constructor(private readonly invitations: InvitationsService) {}
+
+  @Get('me/invitations')
+  @ApiQuery({ name: 'status', required: false, enum: ['pending'] })
+  @ApiOkResponse({ type: PendingInvitationsDto })
+  listPending(@CurrentUser() actor: AuthUser, @Query() _query: PendingQueryDto): Promise<PendingInvitationsDto> {
+    return this.invitations.listPending(actor);
+  }
 
   @Get('invitations/by-token/:token')
   preview(@CurrentUser() actor: AuthUser, @Param('token') token: string) {

@@ -103,6 +103,18 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal((await request('GET', route, { token })).purpose, 'Graph algorithms');
 
   const invitation = (await request('GET', route, { token })).invitations[0];
+  const inbox = '/me/invitations?status=pending';
+  await request('GET', inbox, { status: 401 });
+  await request('GET', '/me/invitations?status=accepted', { token: invited, status: 400 });
+  const pending = await request('GET', inbox, { token: invited });
+  assert.ok(Number.isFinite(Date.parse(pending.serverNow)));
+  assert.deepEqual(pending.items, [{
+    id: invitation.id, inviterName: 'creator', purpose: 'Graph algorithms',
+    startsAt: body.startsAt, endsAt: body.endsAt, displayTimezone: body.displayTimezone,
+    expiresAt: body.startsAt, status: 'pending',
+  }]);
+  assert.deepEqual((await request('GET', inbox, { token: outsider })).items, []);
+  assert.deepEqual((await request('GET', inbox, { token })).items, []);
   const inviteRoute = `/invitations/by-token/${created.inviteUrl.split('/').at(-1)}`;
   const unavailable = await request('GET', inviteRoute, { token: outsider, status: 404 });
   assert.equal(unavailable.code, 'INVITE_UNAVAILABLE');
@@ -123,6 +135,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   ]);
   assert.equal(responses[0].response, 'accepted');
   assert.deepEqual(responses[0], responses[1]);
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
   const detail = await request('GET', route, { token: invited });
   assert.equal(detail.roster.length, 2);
   assert.ok(!('invitations' in detail) && !('inviteUrl' in detail));
@@ -156,6 +169,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
     assert.ok(racedSlot.revokedAt);
   }
 
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
   const participation = await request('POST', '/commitments', { token, body, status: 201 });
   const p = `/commitments/${participation.id}`;
   assert.equal((await request('POST', `${p}/check-in`, { token, status: 409 })).code, 'WINDOW_CLOSED');
@@ -163,6 +177,8 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const setWindow = (startOffset, endOffset) => db.commitment.update({ where: { id: participation.id }, data: {
     startsAt: new Date(Date.now() + startOffset), endsAt: new Date(Date.now() + endOffset),
   } });
+  await db.invitation.update({ where: { id: participation.invitations[0].id }, data: { expiresAt: new Date(now - 60_000) } });
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
   await setWindow(-60_000, 3_600_000);
   const checkInKey = randomUUID();
   const checkIns = await Promise.all(Array.from({ length: 2 }, () =>
@@ -191,5 +207,6 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.match(await ui.text(), /swagger-ui/);
   const spec = await request('GET', '/api/docs-json');
   assert.ok(spec.paths['/schedule'].get);
+  assert.ok(spec.paths['/me/invitations'].get);
   assert.ok(spec.paths['/commitments/{id}/cancel'].post);
 });
