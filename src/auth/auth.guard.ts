@@ -1,0 +1,44 @@
+import { CanActivate, ExecutionContext, HttpStatus, Injectable } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { domainError, ErrorCode } from '../common/error-codes';
+import { AuthUser } from './auth.types';
+
+interface AccessJwtPayload {
+  sub: string;
+  email: string;
+  type: 'access';
+}
+
+@Injectable()
+export class AuthGuard implements CanActivate {
+  constructor(private readonly jwtService: JwtService) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<{
+      headers: Record<string, string | string[] | undefined>;
+      user?: AuthUser;
+    }>();
+    const authHeader = request.headers.authorization;
+    const raw = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    if (!raw || !raw.startsWith('Bearer ')) {
+      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Missing or invalid Bearer token');
+    }
+
+    const token = raw.slice('Bearer '.length).trim();
+    if (!token) {
+      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Missing Bearer token');
+    }
+
+    try {
+      const secret = process.env.JWT_ACCESS_SECRET || 'lockin-local-dev-access-secret-key-2026';
+      const payload = await this.jwtService.verifyAsync<AccessJwtPayload>(token, { secret });
+      if (payload.type !== 'access' || !payload.sub || !payload.email) {
+        throw new Error('Invalid token claims');
+      }
+      request.user = { userId: payload.sub, email: payload.email };
+      return true;
+    } catch {
+      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Invalid or expired access token');
+    }
+  }
+}
