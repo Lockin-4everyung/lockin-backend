@@ -1,31 +1,73 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsNotEmpty, IsString, Matches, ValidateIf } from 'class-validator';
+import { Transform } from 'class-transformer';
+import {
+  ArrayMaxSize,
+  ArrayMinSize,
+  ArrayUnique,
+  IsArray,
+  IsEmail,
+  IsISO8601,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+  MaxLength,
+} from 'class-validator';
+
+const trimString = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
+
+const normalizeEmailArray = ({ value }: { value: unknown }) =>
+  Array.isArray(value)
+    ? value.map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : item))
+    : value;
+
+const ISO_WITH_TZ = /(Z|[+-]\d{2}:\d{2})$/;
 
 export class CreateCommitmentDto {
-  @ApiProperty({ example: 'Study NestJS for one hour' })
+  @ApiProperty({ example: 'Revise OS Chapter 4 together', maxLength: 200 })
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
-  @Matches(/\S/, { message: 'title must contain non-whitespace characters' })
-  title!: string;
+  @MaxLength(200)
+  purpose!: string;
 
-  @ApiPropertyOptional({ example: 'Review controllers, services and DTO validation.' })
-  @ValidateIf((_object, value) => value !== undefined)
-  @IsString()
-  description?: string;
+  @ApiProperty({ example: '2026-12-01T19:00:00+07:00', format: 'date-time' })
+  @IsISO8601({ strict: true })
+  @Matches(ISO_WITH_TZ, { message: 'startsAt must include a timezone offset or Z' })
+  startsAt!: string;
 
-  @ApiProperty({ example: 'user-1', description: 'Demo user identifier; no authentication is required.' })
+  @ApiProperty({ example: '2026-12-01T20:30:00+07:00', format: 'date-time' })
+  @IsISO8601({ strict: true })
+  @Matches(ISO_WITH_TZ, { message: 'endsAt must include a timezone offset or Z' })
+  endsAt!: string;
+
+  @ApiProperty({ example: 'Asia/Ho_Chi_Minh', maxLength: 64 })
+  @Transform(trimString)
   @IsString()
   @IsNotEmpty()
-  @Matches(/\S/, { message: 'creatorId must contain non-whitespace characters' })
-  creatorId!: string;
+  @MaxLength(64)
+  displayTimezone!: string;
 
-  @ApiProperty({ example: '2026-11-10T09:00:00+07:00', format: 'date-time', description: 'ISO 8601 timestamp with Z or an explicit UTC offset.' })
-  @IsDateString({ strict: true, strictSeparator: true })
-  @Matches(/(Z|[+-]\d{2}:\d{2})$/, { message: 'startTime must include a timezone (Z or +/-HH:mm)' })
-  startTime!: string;
+  @ApiPropertyOptional({ example: '#4F46E5', maxLength: 32 })
+  @IsOptional()
+  @Transform(trimString)
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(32)
+  color?: string;
 
-  @ApiProperty({ example: '2026-11-10T10:00:00+07:00', format: 'date-time', description: 'Must be strictly after startTime.' })
-  @IsDateString({ strict: true, strictSeparator: true })
-  @Matches(/(Z|[+-]\d{2}:\d{2})$/, { message: 'endTime must include a timezone (Z or +/-HH:mm)' })
-  endTime!: string;
+  @ApiProperty({
+    type: [String],
+    example: ['friend1@hcmut.edu.vn', 'friend2@hcmut.edu.vn'],
+    minItems: 1,
+    maxItems: 3,
+  })
+  @Transform(normalizeEmailArray)
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(3)
+  @ArrayUnique()
+  @IsEmail({}, { each: true })
+  inviteeEmails!: string[];
 }

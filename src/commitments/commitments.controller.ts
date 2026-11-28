@@ -1,49 +1,120 @@
-import { Body, Controller, Get, Param, Patch, Post } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBody, ApiCreatedResponse, ApiNotFoundResponse, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
+import {
+  Body,
+  Controller,
+  Get,
+  Headers,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Patch,
+  Post,
+  UseGuards,
+} from '@nestjs/common';
+import {
+  ApiBearerAuth,
+  ApiCreatedResponse,
+  ApiHeader,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiResponse,
+  ApiTags,
+} from '@nestjs/swagger';
+import { AuthGuard } from '../auth/auth.guard';
+import { AuthUser } from '../auth/auth.types';
+import { CurrentUser } from '../auth/current-user.decorator';
 import { ApiErrorDto } from '../common/api-error.dto';
 import { CommitmentsService } from './commitments.service';
-import { CommitmentDto } from './dto/commitment.dto';
+import { CommitmentDetailDto } from './dto/commitment.dto';
 import { CreateCommitmentDto } from './dto/create-commitment.dto';
 import { UpdateCommitmentDto } from './dto/update-commitment.dto';
 
 @ApiTags('Commitments')
+@ApiBearerAuth()
+@UseGuards(AuthGuard)
 @Controller('commitments')
 export class CommitmentsController {
   constructor(private readonly commitments: CommitmentsService) {}
 
   @Post()
-  @ApiOperation({ summary: 'Create a study commitment', description: 'New commitments have scheduled status. Data is stored in memory and resets on restart.' })
-  @ApiBody({ type: CreateCommitmentDto })
-  @ApiCreatedResponse({ type: CommitmentDto, description: 'Commitment created.' })
-  @ApiBadRequestResponse({ type: ApiErrorDto, description: 'Invalid fields, unknown properties, or endTime is not after startTime.' })
-  create(@Body() input: CreateCommitmentDto): CommitmentDto {
-    return this.commitments.create(input);
-  }
-
-  @Get()
-  @ApiOperation({ summary: 'List all commitments' })
-  @ApiOkResponse({ type: [CommitmentDto], description: 'All commitments, or an empty array.' })
-  findAll(): CommitmentDto[] {
-    return this.commitments.findAll();
+  @ApiOperation({ summary: 'Create a study commitment, invite slots, and shared invite link' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiCreatedResponse({ type: CommitmentDetailDto })
+  @ApiResponse({ status: 400, type: ApiErrorDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 409, type: ApiErrorDto })
+  create(
+    @CurrentUser() actor: AuthUser,
+    @Body() body: CreateCommitmentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<CommitmentDetailDto> {
+    return this.commitments.create(actor, body, idempotencyKey);
   }
 
   @Get(':id')
-  @ApiOperation({ summary: 'Get a commitment by ID' })
-  @ApiParam({ name: 'id', description: 'Commitment ID returned by POST /commitments.' })
-  @ApiOkResponse({ type: CommitmentDto })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Commitment does not exist.' })
-  findOne(@Param('id') id: string): CommitmentDto {
-    return this.commitments.findOne(id);
+  @ApiOperation({ summary: 'Get commitment detail, roster, check-ins, and outcomes (Creator or Accepted)' })
+  @ApiParam({ name: 'id', description: 'Commitment UUID' })
+  @ApiOkResponse({ type: CommitmentDetailDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  findOne(
+    @CurrentUser() actor: AuthUser,
+    @Param('id') id: string,
+  ): Promise<CommitmentDetailDto> {
+    return this.commitments.findOne(actor, id);
   }
 
   @Patch(':id')
-  @ApiOperation({ summary: 'Update a commitment', description: 'Send only fields to change. The resulting endTime must be after startTime, including when only one timestamp is changed.' })
-  @ApiParam({ name: 'id', description: 'Existing commitment ID.' })
-  @ApiBody({ type: UpdateCommitmentDto })
-  @ApiOkResponse({ type: CommitmentDto })
-  @ApiBadRequestResponse({ type: ApiErrorDto, description: 'Invalid fields, null values, status or time range.' })
-  @ApiNotFoundResponse({ type: ApiErrorDto, description: 'Commitment does not exist.' })
-  update(@Param('id') id: string, @Body() input: UpdateCommitmentDto): CommitmentDto {
-    return this.commitments.update(id, input);
+  @ApiOperation({ summary: 'Update commitment details or invitees before check-in opens (Creator only)' })
+  @ApiParam({ name: 'id', description: 'Commitment UUID' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiOkResponse({ type: CommitmentDetailDto })
+  @ApiResponse({ status: 400, type: ApiErrorDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 403, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  @ApiResponse({ status: 409, type: ApiErrorDto })
+  update(
+    @CurrentUser() actor: AuthUser,
+    @Param('id') id: string,
+    @Body() body: UpdateCommitmentDto,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<CommitmentDetailDto> {
+    return this.commitments.update(actor, id, body, idempotencyKey);
+  }
+
+  @Post(':id/cancel')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Cancel commitment before check-in opens (Creator only)' })
+  @ApiParam({ name: 'id', description: 'Commitment UUID' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiOkResponse({ type: CommitmentDetailDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 403, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  @ApiResponse({ status: 409, type: ApiErrorDto })
+  cancel(
+    @CurrentUser() actor: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<CommitmentDetailDto> {
+    return this.commitments.cancel(actor, id, idempotencyKey);
+  }
+
+  @Post(':id/withdraw')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Withdraw acceptance after the commitment schedule has changed' })
+  @ApiParam({ name: 'id', description: 'Commitment UUID' })
+  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 403, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  @ApiResponse({ status: 409, type: ApiErrorDto })
+  withdraw(
+    @CurrentUser() actor: AuthUser,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey?: string,
+  ): Promise<{ commitmentId: string; response: 'declined'; respondedAt: string }> {
+    return this.commitments.withdrawAfterChange(actor, id, idempotencyKey);
   }
 }
