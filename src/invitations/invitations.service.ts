@@ -16,6 +16,41 @@ export class InvitationsService {
   constructor(private readonly prisma: PrismaService, private readonly commands: IdempotencyService,
     private readonly mail: MailService) {}
 
+  async listPending(actor: AuthUser) {
+    const now = new Date();
+    const slots = await this.prisma.invitation.findMany({
+      where: {
+        targetEmail: actor.email,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        membership: { response: 'pending' },
+        commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink: { revokedAt: null } },
+      },
+      orderBy: [{ commitment: { startsAt: 'asc' } }, { id: 'asc' }],
+      select: {
+        id: true,
+        expiresAt: true,
+        commitment: { select: {
+          purpose: true, startsAt: true, endsAt: true, displayTimezone: true,
+          creator: { select: { displayName: true } },
+        } },
+      },
+    });
+    return {
+      serverNow: now.toISOString(),
+      items: slots.map(({ id, expiresAt, commitment }) => ({
+        id,
+        inviterName: commitment.creator.displayName ?? 'LockIn member',
+        purpose: commitment.purpose,
+        startsAt: commitment.startsAt.toISOString(),
+        endsAt: commitment.endsAt.toISOString(),
+        displayTimezone: commitment.displayTimezone,
+        expiresAt: expiresAt.toISOString(),
+        status: 'pending' as const,
+      })),
+    };
+  }
+
   private async lookup(db: Prisma.TransactionClient, hash: string, email: string, now: Date) {
     const slot = await db.invitation.findFirst({
       where: { targetEmail: email, revokedAt: null, expiresAt: { gt: now }, membership: { response: 'pending' },

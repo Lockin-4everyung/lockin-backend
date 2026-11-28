@@ -25,6 +25,7 @@ Swagger: <http://localhost:3000/api/docs>; OpenAPI JSON: <http://localhost:3000/
 | Commitments | `POST /commitments`, `GET/PATCH /commitments/:id` | Tạo, xem hoặc cập nhật buổi học |
 | Commitments | `POST /commitments/:id/cancel`, `POST /commitments/:id/withdraw` | Hủy buổi hoặc rút lui sau đổi lịch |
 | Schedule | `GET /schedule` | Lịch cá nhân và lịch sử |
+| Invitations | `GET /me/invitations?status=pending` | Lời mời còn hiệu lực của tài khoản đăng nhập, không trả token hay roster |
 | Invitations | `GET /invitations/by-token/:token`, `POST /invitations/by-token/:token/respond` | Xem và trả lời lời mời theo email đăng nhập; `action` là `accept` hoặc `decline` |
 | Invitations | `POST /commitments/:id/invitations/:invitationId/resend` | Người tạo gửi lại email sau thời gian chờ 60 giây |
 | Participation | `POST /commitments/:id/check-in`, `POST /commitments/:id/outcome` | Xác nhận tham gia và báo `value` là `left_early` hoặc `completed` |
