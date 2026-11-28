@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: docker.io/library/postgres:17-alpine
+    container_name: lockin-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: lockin
+      POSTGRES_PASSWORD: lockin_dev
+      POSTGRES_DB: lockin
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - lockin_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lockin -d lockin"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  lockin_pgdata:
