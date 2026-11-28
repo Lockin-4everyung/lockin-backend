@@ -15,7 +15,7 @@
     "build:watch": "tsc --watch",
     "start:prod": "node dist/main.js",
     "test": "npm run test:e2e",
-    "test:e2e": "npm run build && node --test test/api.e2e.cjs"
+    "test:e2e": "npm run build && node --test test/foundation.test.cjs test/auth.e2e.cjs test/api.e2e.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

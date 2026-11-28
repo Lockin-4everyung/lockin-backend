@@ -21,8 +21,8 @@ async function bootstrap(): Promise<void> {
     .setVersion('1.0.0')
     .addBearerAuth()
     .addTag('Auth', 'Email OTP authentication, token refresh, and profile management.')
-    .addTag('Commitments', 'Create, list, retrieve and update study commitments.')
-    .addTag('Invitations', 'Invite friends and accept or decline pending invitations.')
+    .addTag('Schedule', 'Personal schedule and session history queries.')
+    .addTag('Commitments', 'Create, retrieve, update, cancel, and withdraw from study commitments.')
     .build();
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api/docs', app, document, {
