@@ -6,6 +6,8 @@ import { HealthController } from './health/health.controller';
 import { InvitationsController } from './invitations/invitations.controller';
 import { InvitationsService } from './invitations/invitations.service';
 import { MailModule } from './mail/mail.module';
+import { ParticipationController } from './participation/participation.controller';
+import { ParticipationService } from './participation/participation.service';
 import { PrismaModule } from './prisma/prisma.module';
 
 @Module({
@@ -16,7 +18,7 @@ import { PrismaModule } from './prisma/prisma.module';
     AuthModule,
     CommitmentsModule,
   ],
-  controllers: [HealthController, InvitationsController],
-  providers: [InvitationsService],
+  controllers: [HealthController, InvitationsController, ParticipationController],
+  providers: [InvitationsService, ParticipationService],
 })
 export class AppModule {}

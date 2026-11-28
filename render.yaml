@@ -4,8 +4,16 @@ services:
     runtime: node
     plan: free
     buildCommand: npm ci --include=dev && npm run build
-    startCommand: npm run start:prod
-    healthCheckPath: /commitments
+    startCommand: npm run prisma:deploy && npm run start:prod
+    healthCheckPath: /health
     envVars:
       - key: NODE_ENV
         value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_ACCESS_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: INVITE_TOKEN_SECRET
+        generateValue: true

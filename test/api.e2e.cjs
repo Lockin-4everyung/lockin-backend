@@ -6,6 +6,7 @@ const { readFile, mkdtemp, rm } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { test } = require('node:test');
+const { PrismaClient } = require('@prisma/client');
 
 test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 }, async (t) => {
   const scratch = await mkdtemp(path.join(tmpdir(), 'lockin-api-'));
@@ -110,6 +111,12 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.ok(!('roster' in preview));
   const resend = `${route}/invitations/${invitation.id}/resend`;
   assert.equal((await request('POST', resend, { token, status: 409 })).code, 'COOLDOWN_ACTIVE');
+  const db = new PrismaClient();
+  t.after(() => db.$disconnect());
+  await db.invitation.update({ where: { id: invitation.id }, data: { emailSentAt: new Date(now - 120_000) } });
+  await request('POST', resend, { token: outsider, status: 404 });
+  assert.deepEqual(await request('POST', resend, { token }), { sent: true });
+  assert.ok((await readMail()).some((mail) => mail.to === invitee && mail.subject === 'LockIn study invite reminder' && mail.text.includes(created.inviteUrl)));
   const rsvp = { body: { action: 'accept' }, token: invited, key: randomUUID() };
   const responses = await Promise.all([
     request('POST', `${inviteRoute}/respond`, rsvp), request('POST', `${inviteRoute}/respond`, rsvp),
@@ -130,6 +137,54 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   await request('GET', inviteRoute, { token: invited, status: 404 });
   assert.deepEqual((await request('GET', '/schedule?scope=upcoming', { token })).items, []);
   assert.deepEqual((await request('GET', '/schedule?scope=history', { token })).items.map(({ id }) => id), [created.id]);
+
+  const race = await request('POST', '/commitments', { token, body, status: 201 });
+  const raceReply = `/invitations/by-token/${race.inviteUrl.split('/').at(-1)}/respond`;
+  const [reply, cancelRace] = await Promise.all([
+    fetch(`${base}${raceReply}`, { method: 'POST', headers: { Authorization: `Bearer ${invited}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'accept' }) }),
+    request('POST', `/commitments/${race.id}/cancel`, { token }),
+  ]);
+  assert.equal(cancelRace.effectiveStatus, 'cancelled');
+  const replyBody = await reply.json();
+  const racedSlot = await db.invitation.findUniqueOrThrow({ where: { id: race.invitations[0].id }, include: { membership: true } });
+  if (reply.status === 200) {
+    assert.equal(replyBody.response, 'accepted');
+    assert.equal(racedSlot.membership.response, 'accepted');
+  } else {
+    assert.equal(reply.status, 404);
+    assert.equal(replyBody.code, 'INVITE_UNAVAILABLE');
+    assert.ok(racedSlot.revokedAt);
+  }
+
+  const participation = await request('POST', '/commitments', { token, body, status: 201 });
+  const p = `/commitments/${participation.id}`;
+  assert.equal((await request('POST', `${p}/check-in`, { token, status: 409 })).code, 'WINDOW_CLOSED');
+  await request('POST', `${p}/check-in`, { token: outsider, status: 404 });
+  const setWindow = (startOffset, endOffset) => db.commitment.update({ where: { id: participation.id }, data: {
+    startsAt: new Date(Date.now() + startOffset), endsAt: new Date(Date.now() + endOffset),
+  } });
+  await setWindow(-60_000, 3_600_000);
+  const checkInKey = randomUUID();
+  const checkIns = await Promise.all(Array.from({ length: 2 }, () =>
+    request('POST', `${p}/check-in`, { token, key: checkInKey })));
+  assert.equal(checkIns[0].classification, 'on_time');
+  assert.deepEqual(checkIns[0], checkIns[1]);
+  assert.equal(await db.checkIn.count({ where: { membership: { commitmentId: participation.id } } }), 1);
+  assert.equal((await request('POST', `${p}/outcome`, { token, body: { value: 'completed' }, status: 409 })).code, 'WINDOW_CLOSED');
+  await setWindow(-7_200_000, -3_600_000);
+  await request('POST', `${p}/outcome`, { token, body: { value: 'left_early' }, status: 409 });
+  const completion = await request('POST', `${p}/outcome`, { token, body: { value: 'completed' }, key: randomUUID() });
+  assert.equal(completion.value, 'completed');
+  const history = await request('GET', '/schedule?scope=history&filter=completed', { token });
+  assert.deepEqual(history.items.map(({ id }) => id), [participation.id]);
+  assert.equal(history.items[0].attendanceState, 'confirmed');
+
+  const early = await request('POST', '/commitments', { token, body, status: 201 });
+  await db.commitment.update({ where: { id: early.id }, data: { startsAt: new Date(Date.now() - 600_000) } });
+  const earlyRoute = `/commitments/${early.id}`;
+  await request('POST', `${earlyRoute}/outcome`, { token, body: { value: 'left_early' }, status: 409 });
+  assert.equal((await request('POST', `${earlyRoute}/check-in`, { token })).classification, 'late');
+  assert.equal((await request('POST', `${earlyRoute}/outcome`, { token, body: { value: 'left_early' } })).value, 'left_early');
 
   const ui = await fetch(`${base}/api/docs`);
   assert.equal(ui.status, 200);
