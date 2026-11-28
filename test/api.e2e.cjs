@@ -58,12 +58,12 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
     const otp = (await readMail()).find((mail) => mail.to === email)?.text.match(/\b\d{6}\b/)?.[0];
     assert.ok(otp, 'Expected a captured OTP email');
     const result = await request('POST', '/auth/otp/verify', { body: { email, code: otp, displayName: label } });
-    return result.accessToken;
+    return { token: result.accessToken, email, id: result.user.id };
   }
 
-  const token = await login('creator');
-  const outsider = await login('outsider');
-  const invitee = `invitee-${randomUUID()}@example.com`;
+  const { token } = await login('creator');
+  const { token: outsider } = await login('outsider');
+  const { token: invited, email: invitee } = await login('invitee');
   const now = Date.now();
   const body = {
     purpose: 'Review algorithms',
@@ -84,7 +84,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal(created.invitations[0].effectiveStatus, 'pending');
   assert.ok(created.inviteUrl);
   assert.deepEqual(await request('POST', '/commitments', { token, body, key, status: 201 }), created);
-  assert.equal((await readMail()).filter((mail) => mail.to === invitee).length, 1);
+  assert.equal((await readMail()).filter((mail) => mail.to === invitee && mail.subject.startsWith('LockIn study invite')).length, 1);
   const conflict = await request('POST', '/commitments', { token, body: { ...body, purpose: 'Changed' }, key, status: 409 });
   assert.equal(conflict.code, 'REQUEST_CONFLICT');
 
@@ -101,10 +101,33 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal(stale.code, 'VERSION_CONFLICT');
   assert.equal((await request('GET', route, { token })).purpose, 'Graph algorithms');
 
+  const invitation = (await request('GET', route, { token })).invitations[0];
+  const inviteRoute = `/invitations/by-token/${created.inviteUrl.split('/').at(-1)}`;
+  const unavailable = await request('GET', inviteRoute, { token: outsider, status: 404 });
+  assert.equal(unavailable.code, 'INVITE_UNAVAILABLE');
+  const preview = await request('GET', inviteRoute, { token: invited });
+  assert.equal(preview.purpose, 'Graph algorithms');
+  assert.ok(!('roster' in preview));
+  const resend = `${route}/invitations/${invitation.id}/resend`;
+  assert.equal((await request('POST', resend, { token, status: 409 })).code, 'COOLDOWN_ACTIVE');
+  const rsvp = { body: { action: 'accept' }, token: invited, key: randomUUID() };
+  const responses = await Promise.all([
+    request('POST', `${inviteRoute}/respond`, rsvp), request('POST', `${inviteRoute}/respond`, rsvp),
+  ]);
+  assert.equal(responses[0].response, 'accepted');
+  assert.deepEqual(responses[0], responses[1]);
+  const detail = await request('GET', route, { token: invited });
+  assert.equal(detail.roster.length, 2);
+  assert.ok(!('invitations' in detail) && !('inviteUrl' in detail));
+  await request('PATCH', route, { token, body: { version: 2, startsAt: new Date(now + 5_400_000).toISOString() } });
+  const withdrew = await request('POST', `${route}/withdraw`, { token: invited });
+  assert.equal(withdrew.response, 'declined');
+  await request('GET', route, { token: invited, status: 404 });
+
   const cancelled = await request('POST', `${route}/cancel`, { token });
   assert.equal(cancelled.effectiveStatus, 'cancelled');
   assert.equal(cancelled.inviteUrl, null);
-  assert.equal(cancelled.invitations[0].effectiveStatus, 'revoked');
+  await request('GET', inviteRoute, { token: invited, status: 404 });
   assert.deepEqual((await request('GET', '/schedule?scope=upcoming', { token })).items, []);
   assert.deepEqual((await request('GET', '/schedule?scope=history', { token })).items.map(({ id }) => id), [created.id]);
 

@@ -61,6 +61,8 @@ export class IdempotencyService {
         return { statusCode, body, replayed: false };
       }
 
+      // Serialize requests sharing a receipt key before checking for a replay.
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${JSON.stringify([actorId, requestId])}, 0))) AS receipt_lock`;
       const payloadHash = hashCommandPayload({ command, payload });
       const existing = await tx.commandReceipt.findUnique({
         where: { actorId_requestId: { actorId, requestId } },
