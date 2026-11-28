@@ -19,6 +19,8 @@ async function bootstrap(): Promise<void> {
     .setTitle('LockIn Backend API')
     .setDescription('Study Commitment and Invitation Management API')
     .setVersion('1.0.0')
+    .addBearerAuth()
+    .addTag('Auth', 'Email OTP authentication, token refresh, and profile management.')
     .addTag('Commitments', 'Create, list, retrieve and update study commitments.')
     .addTag('Invitations', 'Invite friends and accept or decline pending invitations.')
     .build();
