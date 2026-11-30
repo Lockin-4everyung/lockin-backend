@@ -5,7 +5,14 @@ import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailOutboxService } from '../mail/mail-outbox.service';
+import { MailTemplateService } from '../mail/mail-template.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  InvitationPreviewDto,
+  PendingInvitationsDto,
+  ResendInvitationResponseDto,
+  RespondInvitationResponseDto,
+} from './dto/invitation.dto';
 
 const unavailable = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
 const cooldownMs = 60_000;
@@ -16,10 +23,11 @@ export class InvitationsService {
     private readonly prisma: PrismaService,
     private readonly commands: IdempotencyService,
     private readonly mailOutbox: MailOutboxService,
+    private readonly mailTemplates: MailTemplateService,
     private readonly tokenCrypto: TokenCryptoService,
   ) {}
 
-  async listPending(actor: AuthUser) {
+  async listPending(actor: AuthUser): Promise<PendingInvitationsDto> {
     const now = new Date();
     const slots = await this.prisma.invitation.findMany({
       where: {
@@ -74,7 +82,7 @@ export class InvitationsService {
     return slot;
   }
 
-  async preview(actor: AuthUser, token: string) {
+  async preview(actor: AuthUser, token: string): Promise<InvitationPreviewDto> {
     const { commitment: c } = await this.lookup(this.prisma, this.tokenCrypto.sha256Hex(token), actor.email, new Date());
     return {
       inviterName: c.creator.displayName ?? 'LockIn member',
@@ -86,7 +94,12 @@ export class InvitationsService {
     };
   }
 
-  async respond(actor: AuthUser, token: string, action: 'accept' | 'decline', requestId?: string) {
+  async respond(
+    actor: AuthUser,
+    token: string,
+    action: 'accept' | 'decline',
+    requestId?: string,
+  ): Promise<RespondInvitationResponseDto> {
     const hash = this.tokenCrypto.sha256Hex(token);
     const { body } = await this.commands.execute({
       actorId: actor.userId,
@@ -127,10 +140,10 @@ export class InvitationsService {
         return { commitmentId: slot.commitmentId, response, respondedAt: now.toISOString() };
       },
     });
-    return body;
+    return body as RespondInvitationResponseDto;
   }
 
-  async resend(actor: AuthUser, id: string, invitationId: string) {
+  async resend(actor: AuthUser, id: string, invitationId: string): Promise<ResendInvitationResponseDto> {
     await this.prisma.$transaction(async (tx) => {
       await this.prisma.lockCommitment(tx, id);
       const now = new Date();
@@ -158,11 +171,7 @@ export class InvitationsService {
       }
       const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
       await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });
-      await this.mailOutbox.enqueue(tx, {
-        to: slot.targetEmail,
-        subject: 'LockIn study invite reminder',
-        text: `Open your LockIn study invitation: ${url}`,
-      });
+      await this.mailOutbox.enqueue(tx, this.mailTemplates.inviteReminder(slot.targetEmail, url));
     });
     await this.mailOutbox.dispatchAfterCommit();
     return { sent: true };

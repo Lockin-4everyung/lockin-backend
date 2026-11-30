@@ -13,6 +13,19 @@ export class HealthController {
 
   @Get()
   async check(): Promise<{ status: string; db: string; serverNow: string }> {
+    return this.readiness();
+  }
+
+  @Get('live')
+  liveness(): { status: string; serverNow: string } {
+    return {
+      status: 'ok',
+      serverNow: new Date().toISOString(),
+    };
+  }
+
+  @Get('ready')
+  async readiness(): Promise<{ status: string; db: string; serverNow: string }> {
     await this.prisma.$queryRaw`SELECT 1`;
     return {
       status: 'ok',

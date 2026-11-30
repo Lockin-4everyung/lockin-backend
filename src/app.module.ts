@@ -4,18 +4,15 @@ import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AuthGuard } from './auth/auth.guard';
 import { AuthModule } from './auth/auth.module';
 import { CommitmentsModule } from './commitments/commitments.module';
-import { CommonModule } from './common/common.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { RequestContextInterceptor } from './common/interceptors/request-context.interceptor';
 import { AppConfigModule } from './config/app-config.module';
 import { AppConfigService } from './config/app-config.service';
-import { HealthController } from './health/health.controller';
-import { InvitationsController } from './invitations/invitations.controller';
-import { InvitationsService } from './invitations/invitations.service';
-import { MailModule } from './mail/mail.module';
-import { ParticipationController } from './participation/participation.controller';
-import { ParticipationService } from './participation/participation.service';
+import { HealthModule } from './health/health.module';
+import { InvitationsModule } from './invitations/invitations.module';
+import { ParticipationModule } from './participation/participation.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
@@ -32,15 +29,14 @@ import { PrismaModule } from './prisma/prisma.module';
       }),
     }),
     PrismaModule,
-    CommonModule,
-    MailModule,
+    HealthModule,
     AuthModule,
+    UsersModule,
     CommitmentsModule,
+    InvitationsModule,
+    ParticipationModule,
   ],
-  controllers: [HealthController, InvitationsController, ParticipationController],
   providers: [
-    InvitationsService,
-    ParticipationService,
     { provide: APP_GUARD, useClass: ThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
     { provide: APP_INTERCEPTOR, useClass: RequestContextInterceptor },

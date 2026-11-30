@@ -1,12 +1,14 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { Prisma, User } from '@prisma/client';
+import { User } from '@prisma/client';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { AppConfigService } from '../config/app-config.service';
 import { MailOutboxService } from '../mail/mail-outbox.service';
+import { MailTemplateService } from '../mail/mail-template.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { AuthTokensDto, OtpRequestedDto, UserProfileDto } from './dto/auth.dto';
+import { toUserProfileDto } from '../users/users.service';
+import { AuthTokensDto, LogoutResponseDto, OtpRequestedDto } from './dto/auth.dto';
 
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_MAX_ATTEMPTS = 5;
@@ -19,15 +21,6 @@ function sha256(value: string): string {
 
 function hashOtpCode(email: string, code: string): string {
   return sha256(`${email.toLowerCase()}:${code}`);
-}
-
-function toUserProfileDto(user: User): UserProfileDto {
-  return {
-    id: user.id,
-    email: user.email,
-    displayName: user.displayName,
-    createdAt: user.createdAt.toISOString(),
-  };
 }
 
 type VerifyOtpTxResult =
@@ -44,6 +37,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly mailOutbox: MailOutboxService,
+    private readonly mailTemplates: MailTemplateService,
     private readonly config: AppConfigService,
   ) {}
 
@@ -78,11 +72,7 @@ export class AuthService {
         },
       });
 
-      await this.mailOutbox.enqueue(tx, {
-        to: email,
-        subject: 'LockIn verification code',
-        text: `Your LockIn verification code is ${code}. It expires in 10 minutes.`,
-      });
+      await this.mailOutbox.enqueue(tx, this.mailTemplates.otpVerification(email, code));
     });
 
     await this.mailOutbox.dispatchAfterCommit();
@@ -97,7 +87,6 @@ export class AuthService {
     const email = rawEmail.trim().toLowerCase();
 
     const result = await this.prisma.$transaction(async (tx): Promise<VerifyOtpTxResult> => {
-      // Serialize concurrent verification attempts for the same email.
       await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`otp:${email}`}, 0))) AS otp_lock`;
       const now = new Date();
 
@@ -121,7 +110,6 @@ export class AuthService {
       const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
 
       if (!matches) {
-        // Return instead of throwing so Prisma commits the incremented attempt count.
         await tx.otpChallenge.update({
           where: { id: challenge.id },
           data: { attempts: { increment: 1 } },
@@ -177,7 +165,6 @@ export class AuthService {
     const tokenHash = sha256(rawRefreshToken);
 
     const rotated = await this.prisma.$transaction(async (tx): Promise<RefreshTxResult> => {
-      // Lock the refresh token row to serialize concurrent mobile refresh calls.
       await tx.$queryRaw`SELECT id FROM refresh_tokens WHERE token_hash = ${tokenHash} FOR UPDATE`;
       const now = new Date();
 
@@ -191,7 +178,6 @@ export class AuthService {
       }
 
       if (existing.revokedAt !== null) {
-        // Reuse detection: if an already-rotated token is presented again, revoke its entire family.
         if (existing.replacedByTokenId !== null) {
           await tx.refreshToken.updateMany({
             where: { familyId: existing.familyId, revokedAt: null },
@@ -239,7 +225,7 @@ export class AuthService {
     };
   }
 
-  async logout(userId: string, rawRefreshToken: string): Promise<{ loggedOut: true }> {
+  async logout(userId: string, rawRefreshToken: string): Promise<LogoutResponseDto> {
     const tokenHash = sha256(rawRefreshToken);
     await this.prisma.refreshToken.updateMany({
       where: {
@@ -250,29 +236,6 @@ export class AuthService {
       data: { revokedAt: new Date() },
     });
     return { loggedOut: true };
-  }
-
-  async getMe(userId: string): Promise<UserProfileDto> {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) {
-      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Account not found');
-    }
-    return toUserProfileDto(user);
-  }
-
-  async updateMe(userId: string, displayName: string): Promise<UserProfileDto> {
-    try {
-      const user = await this.prisma.user.update({
-        where: { id: userId },
-        data: { displayName },
-      });
-      return toUserProfileDto(user);
-    } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Account not found');
-      }
-      throw error;
-    }
   }
 
   private signAccessToken(user: User): Promise<string> {

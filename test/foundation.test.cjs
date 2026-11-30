@@ -120,6 +120,14 @@ test('GET /health connects to PostgreSQL', { timeout: 30000 }, async (t) => {
   assert.equal(body.status, 'ok');
   assert.equal(body.db, 'up');
   assert.ok(Number.isFinite(Date.parse(body.serverNow)));
+
+  const live = await fetch(`${base}/health/live`);
+  assert.equal(live.status, 200);
+  assert.equal((await live.json()).status, 'ok');
+
+  const ready = await fetch(`${base}/health/ready`);
+  assert.equal(ready.status, 200);
+  assert.equal((await ready.json()).db, 'up');
 });
 
 test('Global error contract, validation error code, and rate limiting', { timeout: 30000 }, async (t) => {
