@@ -7,6 +7,16 @@ const { MAIL_TRANSPORT } = require('../dist/mail/mail-transport.interface');
 const { MailTemplateService } = require('../dist/mail/mail-template.service');
 const { CommitmentsMapper } = require('../dist/commitments/commitments.mapper');
 const { TokenCryptoService } = require('../dist/common/token-crypto.service');
+const { computeWeakEtag } = require('../dist/common/interceptors/etag.interceptor');
+
+test('computeWeakEtag ignores serverNow jitter but detects payload changes', () => {
+  const e1 = computeWeakEtag({ id: '1', version: 1, serverNow: '2026-12-01T10:00:00.000Z' });
+  const e2 = computeWeakEtag({ id: '1', version: 1, serverNow: '2026-12-01T10:00:15.000Z' });
+  const e3 = computeWeakEtag({ id: '1', version: 2, serverNow: '2026-12-01T10:00:15.000Z' });
+  assert.equal(e1, e2);
+  assert.notEqual(e1, e3);
+  assert.match(e1, /^W\/"[A-Za-z0-9_-]+"$/);
+});
 
 test('MailService delegates to injected MAIL_TRANSPORT strategy via NestJS TestingModule', async () => {
   const sent = [];

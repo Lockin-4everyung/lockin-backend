@@ -157,7 +157,7 @@ test('Global error contract, validation error code, and rate limiting', { timeou
   assert.ok(base, `Server failed to start: ${output}`);
 
   // Validation error conforms to ApiErrorDto with VALIDATION_ERROR code and requestId
-  const badRes = await fetch(`${base}/auth/otp/request`, {
+  const badRes = await fetch(`${base}/api/v1/auth/otp/request`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-Request-Id': 'req-validation-check' },
     body: JSON.stringify({ email: 'not-an-email' }),
@@ -168,9 +168,9 @@ test('Global error contract, validation error code, and rate limiting', { timeou
   assert.equal(badBody.requestId, 'req-validation-check');
 
   // Exhaust THROTTLE_LIMIT=3 -> 4th call gets 429 RATE_LIMITED
-  await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  const throttled = await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await fetch(`${base}/api/v1/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await fetch(`${base}/api/v1/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const throttled = await fetch(`${base}/api/v1/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(throttled.status, 429);
   const throttledBody = await throttled.json();
   assert.equal(throttledBody.code, 'RATE_LIMITED');

@@ -47,7 +47,7 @@ test('Email OTP auth, JWT guard, profile, refresh rotation, and logout', { timeo
     const headers = {};
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (token) headers.Authorization = `Bearer ${token}`;
-    const res = await fetch(`${base}${urlPath}`, {
+    const res = await fetch(`${base}/api/v1${urlPath}`, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -131,12 +131,12 @@ test('Email OTP auth, JWT guard, profile, refresh rotation, and logout', { timeo
   const initialTokens = await req('POST', '/auth/otp/verify', { email: raceEmail, code: raceCode }, 200);
 
   const [r1, r2] = await Promise.all([
-    fetch(`${base}/auth/refresh`, {
+    fetch(`${base}/api/v1/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken: initialTokens.refreshToken }),
     }),
-    fetch(`${base}/auth/refresh`, {
+    fetch(`${base}/api/v1/auth/refresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken: initialTokens.refreshToken }),
