@@ -77,6 +77,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
 
   assert.equal((await request('POST', '/commitments', { body, status: 401 })).code, 'AUTH_REQUIRED');
   assert.equal((await request('POST', '/commitments', { token, body: { ...body, endsAt: body.startsAt }, status: 400 })).code, 'VALIDATION_ERROR');
+  assert.equal((await request('POST', '/commitments', { token, body: { ...body, displayTimezone: 'Not/A_Timezone' }, status: 400 })).code, 'VALIDATION_ERROR');
   assert.equal((await request('POST', '/commitments', { token, body, key: 'x'.repeat(129), status: 400 })).code, 'VALIDATION_ERROR');
   assert.equal((await request('GET', '/commitments/not-a-uuid', { token, status: 404 })).code, 'NOT_FOUND');
   const created = await request('POST', '/commitments', { token, body, key, status: 201 });
@@ -196,6 +197,19 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const history = await request('GET', '/schedule?scope=history&filter=completed', { token });
   assert.deepEqual(history.items.map(({ id }) => id), [participation.id]);
   assert.equal(history.items[0].attendanceState, 'confirmed');
+  assert.equal(history.nextCursor, null);
+
+  // Cursor pagination on /schedule
+  const page1 = await request('GET', '/schedule?limit=1', { token });
+  assert.equal(page1.items.length, 1);
+  assert.ok(page1.nextCursor);
+  const page2 = await request('GET', `/schedule?limit=1&cursor=${page1.nextCursor}`, { token });
+  assert.equal(page2.items.length, 1);
+  assert.notEqual(page2.items[0].id, page1.items[0].id);
+
+  // Outbox rows persisted and marked sent
+  const sentOutboxCount = await db.mailOutbox.count({ where: { to: invitee, status: 'sent' } });
+  assert.ok(sentOutboxCount >= 2);
 
   const early = await request('POST', '/commitments', { token, body, status: 201 });
   await db.commitment.update({ where: { id: early.id }, data: { startsAt: new Date(Date.now() - 600_000) } });

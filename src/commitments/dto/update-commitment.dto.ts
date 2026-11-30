@@ -15,6 +15,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
+import { IsIanaTimezone } from '../../common/validators/is-iana-timezone.validator';
 
 const trimString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -58,6 +59,7 @@ export class UpdateCommitmentDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(64)
+  @IsIanaTimezone()
   displayTimezone?: string;
 
   @ApiPropertyOptional({ example: '#10B981', maxLength: 32, nullable: true })

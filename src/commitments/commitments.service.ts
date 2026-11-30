@@ -14,7 +14,7 @@ import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { computeEffectiveStatus, isBeforeModifyCutoff } from '../common/time';
 import { TokenCryptoService } from '../common/token-crypto.service';
-import { MailService } from '../mail/mail.service';
+import { MailOutboxService } from '../mail/mail-outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CommitmentDetailDto,
@@ -44,7 +44,7 @@ export class CommitmentsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly idempotency: IdempotencyService,
-    private readonly mailService: MailService,
+    private readonly mailOutbox: MailOutboxService,
     private readonly tokenCrypto: TokenCryptoService,
   ) {}
 
@@ -71,10 +71,7 @@ export class CommitmentsService {
       );
     }
 
-    const emailsToNotify: Array<{ to: string; inviteUrl: string }> = [];
-    let inviterLabel = actor.email;
-
-    const { body } = await this.idempotency.execute({
+    const { body, replayed } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,
       command: 'create_commitment',
@@ -90,7 +87,7 @@ export class CommitmentsService {
         }
 
         const creator = await tx.user.findUnique({ where: { id: actor.userId } });
-        inviterLabel = creator?.displayName || actor.email;
+        const inviterLabel = creator?.displayName || actor.email;
 
         const rawToken = this.tokenCrypto.generateInviteToken();
         const inviteUrl = this.tokenCrypto.buildInviteUrl(rawToken);
@@ -139,7 +136,11 @@ export class CommitmentsService {
               expiresAt: startsAt,
             },
           });
-          emailsToNotify.push({ to: email, inviteUrl });
+          await this.mailOutbox.enqueue(tx, {
+            to: email,
+            subject: `LockIn study invite from ${inviterLabel}`,
+            text: `${inviterLabel} invited you to "${input.purpose}" (${input.startsAt} - ${input.endsAt}, ${input.displayTimezone}). Open link in LockIn: ${inviteUrl}`,
+          });
         }
 
         const full = await this.loadCommitment(tx, created.id);
@@ -147,12 +148,8 @@ export class CommitmentsService {
       },
     });
 
-    for (const item of emailsToNotify) {
-      await this.mailService.send({
-        to: item.to,
-        subject: `LockIn study invite from ${inviterLabel}`,
-        text: `${inviterLabel} invited you to "${input.purpose}" (${input.startsAt} - ${input.endsAt}, ${input.displayTimezone}). Open link in LockIn: ${item.inviteUrl}`,
-      });
+    if (!replayed) {
+      await this.mailOutbox.dispatchAfterCommit();
     }
 
     return body as unknown as CommitmentDetailDto;
@@ -203,16 +200,7 @@ export class CommitmentsService {
       );
     }
 
-    const newInviteEmails: string[] = [];
-    const timeChangeNotifyEmails: string[] = [];
-    let inviteUrlForMail = '';
-    let notifyPurpose = '';
-    let notifyStartsAt = '';
-    let notifyEndsAt = '';
-    let notifyTz = '';
-    let inviterLabel = actor.email;
-
-    const { body } = await this.idempotency.execute({
+    const { body, replayed } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,
       command: 'update_commitment',
@@ -223,8 +211,9 @@ export class CommitmentsService {
           throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Not permitted to access this commitment');
         }
       },
-      handler: async (tx, tServer) => {
+      handler: async (tx) => {
         await this.prisma.lockCommitment(tx, id);
+        const tServer = new Date();
         const existing = await this.loadCommitment(tx, id);
         if (!existing) {
           throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
@@ -276,8 +265,9 @@ export class CommitmentsService {
         const nextColor = input.color !== undefined ? input.color : existing.color;
 
         const creatorUser = await tx.user.findUnique({ where: { id: actor.userId } });
-        inviterLabel = creatorUser?.displayName || actor.email;
+        const inviterLabel = creatorUser?.displayName || actor.email;
 
+        let inviteUrlForMail = '';
         if (existing.inviteLink?.encryptedToken) {
           inviteUrlForMail = this.tokenCrypto.buildInviteUrl(
             this.tokenCrypto.decryptInviteToken(existing.inviteLink.encryptedToken),
@@ -310,6 +300,7 @@ export class CommitmentsService {
         });
 
         const activeInvitations = existing.invitations.filter((inv) => inv.revokedAt === null);
+        const newInviteEmails: string[] = [];
 
         if (input.inviteeEmails) {
           const desiredSet = new Set(input.inviteeEmails);
@@ -355,6 +346,17 @@ export class CommitmentsService {
           }
         }
 
+        const notifyStartsAt = nextStartsAt.toISOString();
+        const notifyEndsAt = nextEndsAt.toISOString();
+
+        for (const email of newInviteEmails) {
+          await this.mailOutbox.enqueue(tx, {
+            to: email,
+            subject: `LockIn study invite from ${inviterLabel}`,
+            text: `${inviterLabel} invited you to "${nextPurpose}" (${notifyStartsAt} - ${notifyEndsAt}, ${nextTimezone}). Open link in LockIn: ${inviteUrlForMail}`,
+          });
+        }
+
         if (timeChanged) {
           await tx.invitation.updateMany({
             where: {
@@ -375,34 +377,22 @@ export class CommitmentsService {
           const newlyAdded = new Set(newInviteEmails);
           for (const inv of updatedActive) {
             if (!newlyAdded.has(inv.targetEmail)) {
-              timeChangeNotifyEmails.push(inv.targetEmail);
+              await this.mailOutbox.enqueue(tx, {
+                to: inv.targetEmail,
+                subject: `LockIn session time updated: ${nextPurpose}`,
+                text: `${inviterLabel} updated the schedule for "${nextPurpose}" to ${notifyStartsAt} - ${notifyEndsAt} (${nextTimezone}).`,
+              });
             }
           }
         }
-
-        notifyPurpose = nextPurpose;
-        notifyStartsAt = nextStartsAt.toISOString();
-        notifyEndsAt = nextEndsAt.toISOString();
-        notifyTz = nextTimezone;
 
         const refreshed = await this.loadCommitment(tx, id);
         return this.toDetailDto(refreshed, actor.userId, tServer) as unknown as Prisma.InputJsonValue;
       },
     });
 
-    for (const email of newInviteEmails) {
-      await this.mailService.send({
-        to: email,
-        subject: `LockIn study invite from ${inviterLabel}`,
-        text: `${inviterLabel} invited you to "${notifyPurpose}" (${notifyStartsAt} - ${notifyEndsAt}, ${notifyTz}). Open link in LockIn: ${inviteUrlForMail}`,
-      });
-    }
-    for (const email of timeChangeNotifyEmails) {
-      await this.mailService.send({
-        to: email,
-        subject: `LockIn session time updated: ${notifyPurpose}`,
-        text: `${inviterLabel} updated the schedule for "${notifyPurpose}" to ${notifyStartsAt} - ${notifyEndsAt} (${notifyTz}).`,
-      });
+    if (!replayed) {
+      await this.mailOutbox.dispatchAfterCommit();
     }
 
     return body as unknown as CommitmentDetailDto;
@@ -424,8 +414,9 @@ export class CommitmentsService {
           throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Not permitted to access this commitment');
         }
       },
-      handler: async (tx, tServer) => {
+      handler: async (tx) => {
         await this.prisma.lockCommitment(tx, id);
+        const tServer = new Date();
         const existing = await this.loadCommitment(tx, id);
         if (!existing) {
           throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
@@ -478,8 +469,25 @@ export class CommitmentsService {
       requestId,
       command: 'withdraw_after_change',
       payload: { id },
-      handler: async (tx, tServer) => {
+      onReplayCheck: async (tx) => {
+        const commitment = await tx.commitment.findUnique({ where: { id } });
+        if (!commitment) {
+          throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
+        }
+        const membership = await tx.membership.findFirst({
+          where: { commitmentId: id, userId: actor.userId, role: 'invitee' },
+        });
+        if (!membership) {
+          throw domainError(
+            HttpStatus.FORBIDDEN,
+            ErrorCode.Forbidden,
+            'Only invited participants can access this commitment withdrawal',
+          );
+        }
+      },
+      handler: async (tx) => {
         await this.prisma.lockCommitment(tx, id);
+        const tServer = new Date();
         const commitment = await tx.commitment.findUnique({ where: { id } });
         if (!commitment) {
           throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
@@ -539,47 +547,102 @@ export class CommitmentsService {
 
   async getSchedule(actor: AuthUser, query: ScheduleQueryDto): Promise<ScheduleResponseDto> {
     const tServer = new Date();
-    const commitments = await this.prisma.commitment.findMany({
-      where: {
+    const limit = query.limit ?? 50;
+    const direction: Prisma.SortOrder = query.scope === 'history' ? 'desc' : 'asc';
+
+    const actorMembershipCondition: Prisma.MembershipWhereInput = {
+      userId: actor.userId,
+      OR: [{ role: 'creator' }, { response: 'accepted' }],
+    };
+
+    const andConditions: Prisma.CommitmentWhereInput[] = [];
+
+    if (query.scope === 'upcoming') {
+      andConditions.push({ cancelledAt: null, endsAt: { gt: tServer } });
+    } else if (query.scope === 'history') {
+      andConditions.push({
+        OR: [{ cancelledAt: { not: null } }, { endsAt: { lte: tServer } }],
+      });
+    }
+
+    if (query.status === 'cancelled') {
+      andConditions.push({ cancelledAt: { not: null } });
+    } else if (query.status === 'scheduled') {
+      andConditions.push({ cancelledAt: null, startsAt: { gt: tServer } });
+    } else if (query.status === 'active') {
+      andConditions.push({
+        cancelledAt: null,
+        startsAt: { lte: tServer },
+        endsAt: { gt: tServer },
+      });
+    } else if (query.status === 'ended') {
+      andConditions.push({ cancelledAt: null, endsAt: { lte: tServer } });
+    }
+
+    if (query.filter === 'completed') {
+      actorMembershipCondition.outcome = { is: { value: 'completed' } };
+    } else if (query.filter === 'left_early') {
+      actorMembershipCondition.outcome = { is: { value: 'left_early' } };
+    } else if (query.filter === 'unconfirmed') {
+      andConditions.push({ cancelledAt: null, endsAt: { lte: tServer } });
+      actorMembershipCondition.outcome = { is: null };
+    } else if (query.filter === 'not_confirmed') {
+      andConditions.push({ cancelledAt: null, endsAt: { lte: tServer } });
+      actorMembershipCondition.checkIn = { is: null };
+    }
+
+    const where: Prisma.CommitmentWhereInput = {
+      memberships: { some: actorMembershipCondition },
+      ...(query.q ? { purpose: { contains: query.q, mode: 'insensitive' as const } } : {}),
+      ...(andConditions.length > 0 ? { AND: andConditions } : {}),
+    };
+
+    const rows = await this.prisma.commitment.findMany({
+      where,
+      select: {
+        id: true,
+        creatorId: true,
+        purpose: true,
+        startsAt: true,
+        endsAt: true,
+        displayTimezone: true,
+        color: true,
+        version: true,
+        scheduleChangedAt: true,
+        cancelledAt: true,
         memberships: {
-          some: {
-            userId: actor.userId,
-            OR: [{ role: 'creator' }, { response: 'accepted' }],
+          where: { userId: actor.userId },
+          select: {
+            role: true,
+            checkIn: { select: { confirmedAt: true, classification: true } },
+            outcome: { select: { value: true, reportedAt: true } },
           },
         },
-        ...(query.q
-          ? { purpose: { contains: query.q, mode: 'insensitive' as const } }
-          : {}),
-      },
-      include: {
-        memberships: {
-          include: { checkIn: true, outcome: true },
+        _count: {
+          select: {
+            memberships: { where: { response: 'accepted' } },
+          },
         },
       },
-      orderBy: { startsAt: query.scope === 'history' ? 'desc' : 'asc' },
+      orderBy: [{ startsAt: direction }, { id: direction }],
+      take: limit + 1,
+      ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
     });
 
-    const items: ScheduleItemDto[] = [];
-    for (const c of commitments) {
-      const effectiveStatus = computeEffectiveStatus(c.startsAt, c.endsAt, c.cancelledAt, tServer);
-      if (query.scope === 'upcoming' && (effectiveStatus === 'ended' || effectiveStatus === 'cancelled')) {
-        continue;
-      }
-      if (query.scope === 'history' && effectiveStatus !== 'ended' && effectiveStatus !== 'cancelled') {
-        continue;
-      }
-      if (query.status && effectiveStatus !== query.status) {
-        continue;
-      }
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+    const nextCursor = hasMore ? pageRows[pageRows.length - 1].id : null;
 
-      const mine = c.memberships.find((m) => m.userId === actor.userId)!;
-      const myCheckIn = mine.checkIn
+    const items: ScheduleItemDto[] = pageRows.map((c) => {
+      const effectiveStatus = computeEffectiveStatus(c.startsAt, c.endsAt, c.cancelledAt, tServer);
+      const mine = c.memberships[0];
+      const myCheckIn = mine?.checkIn
         ? {
             confirmedAt: mine.checkIn.confirmedAt.toISOString(),
             classification: mine.checkIn.classification,
           }
         : null;
-      const myOutcome = mine.outcome
+      const myOutcome = mine?.outcome
         ? {
             value: mine.outcome.value,
             reportedAt: mine.outcome.reportedAt.toISOString(),
@@ -598,17 +661,9 @@ export class CommitmentsService {
           ? 'unconfirmed'
           : 'pending';
 
-      if (query.filter === 'completed' && outcomeState !== 'completed') continue;
-      if (query.filter === 'left_early' && outcomeState !== 'left_early') continue;
-      if (query.filter === 'unconfirmed' && outcomeState !== 'unconfirmed') continue;
-      if (query.filter === 'not_confirmed' && attendanceState !== 'not_confirmed') continue;
+      const acceptedCount = effectiveStatus === 'cancelled' ? null : c._count.memberships;
 
-      const acceptedCount =
-        effectiveStatus === 'cancelled'
-          ? null
-          : c.memberships.filter((m) => m.response === 'accepted').length;
-
-      items.push({
+      return {
         id: c.id,
         creatorId: c.creatorId,
         purpose: c.purpose,
@@ -626,12 +681,13 @@ export class CommitmentsService {
         myOutcome,
         attendanceState,
         outcomeState,
-      });
-    }
+      };
+    });
 
     return {
       serverNow: tServer.toISOString(),
       items,
+      nextCursor,
     };
   }
 

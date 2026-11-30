@@ -28,6 +28,12 @@ enum OutcomeValue {
   left_early
 }
 
+enum OutboxStatus {
+  pending
+  sent
+  failed
+}
+
 model User {
   id            String         @id @default(uuid()) @db.Uuid
   email         String         @unique
@@ -51,6 +57,7 @@ model OtpChallenge {
   createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@index([email, createdAt])
+  @@index([expiresAt])
   @@map("otp_challenges")
 }
 
@@ -108,7 +115,7 @@ model Membership {
   outcome      Outcome?
 
   @@unique([commitmentId, userId])
-  @@index([userId])
+  @@index([userId, response])
   @@map("memberships")
 }
 
@@ -126,7 +133,7 @@ model Invitation {
   membership   Membership @relation(fields: [membershipId], references: [id], onDelete: Cascade)
 
   @@index([commitmentId, targetEmail])
-  @@index([targetEmail])
+  @@index([targetEmail, revokedAt, expiresAt])
   @@map("invitations")
 }
 
@@ -174,5 +181,23 @@ model CommandReceipt {
   createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
   @@unique([actorId, requestId])
+  @@index([createdAt])
   @@map("command_receipts")
+}
+
+model MailOutbox {
+  id          String       @id @default(uuid()) @db.Uuid
+  to          String
+  subject     String
+  text        String
+  html        String?
+  status      OutboxStatus @default(pending)
+  attempts    Int          @default(0)
+  lastError   String?      @map("last_error")
+  nextRetryAt DateTime     @default(now()) @map("next_retry_at") @db.Timestamptz(3)
+  sentAt      DateTime?    @map("sent_at") @db.Timestamptz(3)
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([status, nextRetryAt])
+  @@map("mail_outbox")
 }

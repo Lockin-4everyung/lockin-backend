@@ -4,7 +4,7 @@ import { AuthUser } from '../auth/auth.types';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { TokenCryptoService } from '../common/token-crypto.service';
-import { MailService } from '../mail/mail.service';
+import { MailOutboxService } from '../mail/mail-outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 
 const unavailable = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
@@ -15,7 +15,7 @@ export class InvitationsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly commands: IdempotencyService,
-    private readonly mail: MailService,
+    private readonly mailOutbox: MailOutboxService,
     private readonly tokenCrypto: TokenCryptoService,
   ) {}
 
@@ -93,10 +93,31 @@ export class InvitationsService {
       requestId,
       command: 'respond_invitation',
       payload: { hash, action },
-      handler: async (tx, now) => {
+      onReplayCheck: async (tx) => {
+        const link = await tx.inviteLink.findUnique({
+          where: { tokenHash: hash },
+          include: { commitment: true },
+        });
+        if (!link || link.revokedAt !== null || link.commitment.cancelledAt !== null) {
+          throw unavailable();
+        }
+        const slot = await tx.invitation.findFirst({
+          where: {
+            commitmentId: link.commitmentId,
+            targetEmail: actor.email,
+            revokedAt: null,
+            membership: { userId: actor.userId },
+          },
+        });
+        if (!slot) {
+          throw unavailable();
+        }
+      },
+      handler: async (tx) => {
         const link = await tx.inviteLink.findUnique({ where: { tokenHash: hash } });
         if (!link) throw unavailable();
         await this.prisma.lockCommitment(tx, link.commitmentId);
+        const now = new Date();
         const slot = await this.lookup(tx, hash, actor.email, now);
         const response = action === 'accept' ? 'accepted' : 'declined';
         await tx.membership.update({
@@ -110,7 +131,7 @@ export class InvitationsService {
   }
 
   async resend(actor: AuthUser, id: string, invitationId: string) {
-    const mail = await this.prisma.$transaction(async (tx) => {
+    await this.prisma.$transaction(async (tx) => {
       await this.prisma.lockCommitment(tx, id);
       const now = new Date();
       const slot = await tx.invitation.findFirst({
@@ -137,13 +158,13 @@ export class InvitationsService {
       }
       const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
       await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });
-      return {
+      await this.mailOutbox.enqueue(tx, {
         to: slot.targetEmail,
         subject: 'LockIn study invite reminder',
         text: `Open your LockIn study invitation: ${url}`,
-      };
+      });
     });
-    await this.mail.send(mail);
+    await this.mailOutbox.dispatchAfterCommit();
     return { sent: true };
   }
 }
