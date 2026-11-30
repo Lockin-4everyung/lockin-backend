@@ -15,6 +15,10 @@ export interface AppConfig {
   smtpUser?: string;
   smtpPass?: string;
   mailCaptureFile?: string;
+  corsOrigins: string[] | true;
+  enableSwagger: boolean;
+  throttleTtlMs: number;
+  throttleLimit: number;
 }
 
 const DEV_FALLBACK_SECRET = 'lockin-local-dev-access-secret-key-2026';
@@ -100,6 +104,26 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
       ? raw.MAIL_CAPTURE_FILE.trim()
       : undefined;
 
+  const rawCors = typeof raw.CORS_ORIGINS === 'string' ? raw.CORS_ORIGINS.trim() : '';
+  const corsOrigins: string[] | true =
+    rawCors === ''
+      ? isProd
+        ? []
+        : true
+      : rawCors === '*'
+        ? true
+        : rawCors
+            .split(',')
+            .map((origin) => origin.trim())
+            .filter(Boolean);
+
+  const enableSwagger =
+    typeof raw.ENABLE_SWAGGER === 'string' && raw.ENABLE_SWAGGER.trim() !== ''
+      ? raw.ENABLE_SWAGGER.trim().toLowerCase() === 'true'
+      : !isProd;
+
+  const defaultThrottleLimit = nodeEnv === 'test' ? 1000 : 120;
+
   return {
     nodeEnv,
     port: parsePort(raw.PORT),
@@ -116,5 +140,9 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     smtpUser,
     smtpPass,
     mailCaptureFile,
+    corsOrigins,
+    enableSwagger,
+    throttleTtlMs: parsePositiveInt(raw.THROTTLE_TTL_MS, 60_000, 'THROTTLE_TTL_MS'),
+    throttleLimit: parsePositiveInt(raw.THROTTLE_LIMIT, defaultThrottleLimit, 'THROTTLE_LIMIT'),
   };
 }

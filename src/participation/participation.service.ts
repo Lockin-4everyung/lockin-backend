@@ -6,7 +6,6 @@ import { IdempotencyService } from '../common/idempotency.service';
 import { classifyCheckInTime } from '../common/time';
 import { PrismaService } from '../prisma/prisma.service';
 
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const notFound = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
 const windowClosed = (message: string) => domainError(HttpStatus.CONFLICT, ErrorCode.WindowClosed, message);
 
@@ -15,7 +14,6 @@ export class ParticipationService {
   constructor(private readonly prisma: PrismaService, private readonly commands: IdempotencyService) {}
 
   private async participant(tx: Prisma.TransactionClient, actor: AuthUser, id: string) {
-    if (!uuid.test(id)) throw notFound();
     await this.prisma.lockCommitment(tx, id);
     const member = await tx.membership.findFirst({
       where: { commitmentId: id, userId: actor.userId, response: 'accepted' },

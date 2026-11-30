@@ -7,7 +7,6 @@ import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 
-const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const unavailable = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
 const cooldownMs = 60_000;
 
@@ -111,7 +110,6 @@ export class InvitationsService {
   }
 
   async resend(actor: AuthUser, id: string, invitationId: string) {
-    if (!uuid.test(id) || !uuid.test(invitationId)) throw unavailable();
     const mail = await this.prisma.$transaction(async (tx) => {
       await this.prisma.lockCommitment(tx, id);
       const now = new Date();

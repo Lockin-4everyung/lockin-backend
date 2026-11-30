@@ -4,6 +4,7 @@ export enum ErrorCode {
   AuthRequired = 'AUTH_REQUIRED',
   InvalidOtp = 'INVALID_OTP',
   OtpRateLimited = 'OTP_RATE_LIMITED',
+  RateLimited = 'RATE_LIMITED',
   Forbidden = 'FORBIDDEN',
   NotFound = 'NOT_FOUND',
   InviteUnavailable = 'INVITE_UNAVAILABLE',
@@ -13,12 +14,13 @@ export enum ErrorCode {
   RequestConflict = 'REQUEST_CONFLICT',
   ValidationError = 'VALIDATION_ERROR',
   CooldownActive = 'COOLDOWN_ACTIVE',
+  InternalError = 'INTERNAL_ERROR',
 }
 
 export function domainError(
   status: HttpStatus,
   code: ErrorCode,
-  message: string,
+  message: string | string[],
 ): HttpException {
   return new HttpException(
     {

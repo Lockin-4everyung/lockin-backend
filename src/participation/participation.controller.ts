@@ -1,10 +1,11 @@
-import { Body, Controller, Headers, HttpCode, Param, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, HttpCode, Param, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOkResponse, ApiProperty, ApiTags } from '@nestjs/swagger';
 import { IsIn } from 'class-validator';
-import { AuthGuard } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { CheckInSummaryDto, OutcomeSummaryDto } from '../commitments/dto/commitment.dto';
+import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
+import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
 import { ParticipationService } from './participation.service';
 
 class ReportOutcomeDto {
@@ -15,7 +16,6 @@ class ReportOutcomeDto {
 
 @ApiTags('Participation')
 @ApiBearerAuth()
-@UseGuards(AuthGuard)
 @Controller('commitments/:id')
 export class ParticipationController {
   constructor(private readonly participation: ParticipationService) {}
@@ -24,7 +24,11 @@ export class ParticipationController {
   @HttpCode(200)
   @ApiHeader({ name: 'Idempotency-Key', required: false })
   @ApiOkResponse({ type: CheckInSummaryDto })
-  checkIn(@CurrentUser() actor: AuthUser, @Param('id') id: string, @Headers('idempotency-key') key?: string) {
+  checkIn(
+    @CurrentUser() actor: AuthUser,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @IdempotencyKey() key?: string,
+  ) {
     return this.participation.checkIn(actor, id, key);
   }
 
@@ -32,8 +36,12 @@ export class ParticipationController {
   @HttpCode(200)
   @ApiHeader({ name: 'Idempotency-Key', required: false })
   @ApiOkResponse({ type: OutcomeSummaryDto })
-  reportOutcome(@CurrentUser() actor: AuthUser, @Param('id') id: string,
-    @Body() body: ReportOutcomeDto, @Headers('idempotency-key') key?: string) {
+  reportOutcome(
+    @CurrentUser() actor: AuthUser,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @Body() body: ReportOutcomeDto,
+    @IdempotencyKey() key?: string,
+  ) {
     return this.participation.reportOutcome(actor, id, body.value, key);
   }
 }

@@ -4,8 +4,8 @@ export class ApiErrorDto {
   @ApiProperty({ example: 400 })
   statusCode!: number;
 
-  @ApiPropertyOptional({ example: 'VALIDATION_ERROR' })
-  code?: string;
+  @ApiProperty({ example: 'VALIDATION_ERROR' })
+  code!: string;
 
   @ApiProperty({
     description: 'An error message, or an array of field validation messages.',
@@ -16,4 +16,7 @@ export class ApiErrorDto {
 
   @ApiProperty({ example: 'Bad Request' })
   error!: string;
+
+  @ApiPropertyOptional({ example: 'a7b3c9e0-1234-4567-89ab-cdef01234567' })
+  requestId?: string;
 }

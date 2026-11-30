@@ -76,7 +76,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const key = randomUUID();
 
   assert.equal((await request('POST', '/commitments', { body, status: 401 })).code, 'AUTH_REQUIRED');
-  await request('POST', '/commitments', { token, body: { ...body, endsAt: body.startsAt }, status: 400 });
+  assert.equal((await request('POST', '/commitments', { token, body: { ...body, endsAt: body.startsAt }, status: 400 })).code, 'VALIDATION_ERROR');
+  assert.equal((await request('POST', '/commitments', { token, body, key: 'x'.repeat(129), status: 400 })).code, 'VALIDATION_ERROR');
+  assert.equal((await request('GET', '/commitments/not-a-uuid', { token, status: 404 })).code, 'NOT_FOUND');
   const created = await request('POST', '/commitments', { token, body, key, status: 201 });
   assert.equal(created.effectiveStatus, 'scheduled');
   assert.equal(created.version, 1);

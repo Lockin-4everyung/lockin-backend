@@ -2,13 +2,11 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
   Param,
   Patch,
   Post,
-  UseGuards,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -20,10 +18,11 @@ import {
   ApiResponse,
   ApiTags,
 } from '@nestjs/swagger';
-import { AuthGuard } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { ApiErrorDto } from '../common/api-error.dto';
+import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
+import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
 import { CommitmentsService } from './commitments.service';
 import { CommitmentDetailDto } from './dto/commitment.dto';
 import { CreateCommitmentDto } from './dto/create-commitment.dto';
@@ -31,7 +30,6 @@ import { UpdateCommitmentDto } from './dto/update-commitment.dto';
 
 @ApiTags('Commitments')
 @ApiBearerAuth()
-@UseGuards(AuthGuard)
 @Controller('commitments')
 export class CommitmentsController {
   constructor(private readonly commitments: CommitmentsService) {}
@@ -46,7 +44,7 @@ export class CommitmentsController {
   create(
     @CurrentUser() actor: AuthUser,
     @Body() body: CreateCommitmentDto,
-    @Headers('idempotency-key') idempotencyKey?: string,
+    @IdempotencyKey() idempotencyKey?: string,
   ): Promise<CommitmentDetailDto> {
     return this.commitments.create(actor, body, idempotencyKey);
   }
@@ -59,7 +57,7 @@ export class CommitmentsController {
   @ApiResponse({ status: 404, type: ApiErrorDto })
   findOne(
     @CurrentUser() actor: AuthUser,
-    @Param('id') id: string,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
   ): Promise<CommitmentDetailDto> {
     return this.commitments.findOne(actor, id);
   }
@@ -76,9 +74,9 @@ export class CommitmentsController {
   @ApiResponse({ status: 409, type: ApiErrorDto })
   update(
     @CurrentUser() actor: AuthUser,
-    @Param('id') id: string,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
     @Body() body: UpdateCommitmentDto,
-    @Headers('idempotency-key') idempotencyKey?: string,
+    @IdempotencyKey() idempotencyKey?: string,
   ): Promise<CommitmentDetailDto> {
     return this.commitments.update(actor, id, body, idempotencyKey);
   }
@@ -95,8 +93,8 @@ export class CommitmentsController {
   @ApiResponse({ status: 409, type: ApiErrorDto })
   cancel(
     @CurrentUser() actor: AuthUser,
-    @Param('id') id: string,
-    @Headers('idempotency-key') idempotencyKey?: string,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @IdempotencyKey() idempotencyKey?: string,
   ): Promise<CommitmentDetailDto> {
     return this.commitments.cancel(actor, id, idempotencyKey);
   }
@@ -112,8 +110,8 @@ export class CommitmentsController {
   @ApiResponse({ status: 409, type: ApiErrorDto })
   withdraw(
     @CurrentUser() actor: AuthUser,
-    @Param('id') id: string,
-    @Headers('idempotency-key') idempotencyKey?: string,
+    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @IdempotencyKey() idempotencyKey?: string,
   ): Promise<{ commitmentId: string; response: 'declined'; respondedAt: string }> {
     return this.commitments.withdrawAfterChange(actor, id, idempotencyKey);
   }
