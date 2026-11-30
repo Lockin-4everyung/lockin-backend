@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { domainError, ErrorCode } from '../common/error-codes';
+import { AppConfigService } from '../config/app-config.service';
 import { AuthUser } from './auth.types';
 
 interface AccessJwtPayload {
@@ -11,7 +12,10 @@ interface AccessJwtPayload {
 
 @Injectable()
 export class AuthGuard implements CanActivate {
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly config: AppConfigService,
+  ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<{
@@ -30,8 +34,9 @@ export class AuthGuard implements CanActivate {
     }
 
     try {
-      const secret = process.env.JWT_ACCESS_SECRET || 'lockin-local-dev-access-secret-key-2026';
-      const payload = await this.jwtService.verifyAsync<AccessJwtPayload>(token, { secret });
+      const payload = await this.jwtService.verifyAsync<AccessJwtPayload>(token, {
+        secret: this.config.jwtAccessSecret,
+      });
       if (payload.type !== 'access' || !payload.sub || !payload.email) {
         throw new Error('Invalid token claims');
       }

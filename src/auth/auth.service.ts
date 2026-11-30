@@ -1,8 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { User } from '@prisma/client';
-import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { Prisma, User } from '@prisma/client';
+import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { domainError, ErrorCode } from '../common/error-codes';
+import { AppConfigService } from '../config/app-config.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthTokensDto, OtpRequestedDto, UserProfileDto } from './dto/auth.dto';
@@ -29,21 +30,22 @@ function toUserProfileDto(user: User): UserProfileDto {
   };
 }
 
+type VerifyOtpTxResult =
+  | { ok: true; user: User; rawRefreshToken: string }
+  | { ok: false; reason: 'invalid' | 'max_attempts' };
+
+type RefreshTxResult =
+  | { ok: true; user: User; nextRawToken: string }
+  | { ok: false };
+
 @Injectable()
 export class AuthService {
-  private readonly accessSecret: string;
-  private readonly accessTtlSeconds: number;
-  private readonly refreshTtlSeconds: number;
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly mailService: MailService,
-  ) {
-    this.accessSecret = process.env.JWT_ACCESS_SECRET || 'lockin-local-dev-access-secret-key-2026';
-    this.accessTtlSeconds = Number(process.env.JWT_ACCESS_TTL_SECONDS ?? 900);
-    this.refreshTtlSeconds = Number(process.env.JWT_REFRESH_TTL_SECONDS ?? 2592000);
-  }
+    private readonly config: AppConfigService,
+  ) {}
 
   async requestOtp(rawEmail: string): Promise<OtpRequestedDto> {
     const email = rawEmail.trim().toLowerCase();
@@ -89,9 +91,12 @@ export class AuthService {
 
   async verifyOtp(rawEmail: string, code: string, displayName?: string): Promise<AuthTokensDto> {
     const email = rawEmail.trim().toLowerCase();
-    const now = new Date();
 
-    const result = await this.prisma.$transaction(async (tx) => {
+    const result = await this.prisma.$transaction(async (tx): Promise<VerifyOtpTxResult> => {
+      // Serialize concurrent verification attempts for the same email.
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`otp:${email}`}, 0))) AS otp_lock`;
+      const now = new Date();
+
       const challenge = await tx.otpChallenge.findFirst({
         where: {
           email,
@@ -101,10 +106,10 @@ export class AuthService {
       });
 
       if (!challenge || challenge.expiresAt.getTime() <= now.getTime()) {
-        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.InvalidOtp, 'Invalid or expired verification code');
+        return { ok: false, reason: 'invalid' };
       }
       if (challenge.attempts >= OTP_MAX_ATTEMPTS) {
-        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.InvalidOtp, 'Verification code has exceeded maximum attempts');
+        return { ok: false, reason: 'max_attempts' };
       }
 
       const expected = Buffer.from(challenge.codeHash, 'hex');
@@ -112,15 +117,16 @@ export class AuthService {
       const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
 
       if (!matches) {
+        // Return instead of throwing so Prisma commits the incremented attempt count.
         await tx.otpChallenge.update({
           where: { id: challenge.id },
           data: { attempts: { increment: 1 } },
         });
-        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.InvalidOtp, 'Invalid or expired verification code');
+        return { ok: false, reason: 'invalid' };
       }
 
-      await tx.otpChallenge.update({
-        where: { id: challenge.id },
+      await tx.otpChallenge.updateMany({
+        where: { email, consumedAt: null },
         data: { consumedAt: now },
       });
 
@@ -137,59 +143,94 @@ export class AuthService {
       await tx.refreshToken.create({
         data: {
           userId: user.id,
+          familyId: randomUUID(),
           tokenHash: sha256(rawRefreshToken),
-          expiresAt: new Date(now.getTime() + this.refreshTtlSeconds * 1000),
+          expiresAt: new Date(now.getTime() + this.config.jwtRefreshTtlSeconds * 1000),
         },
       });
 
-      return { user, rawRefreshToken };
+      return { ok: true, user, rawRefreshToken };
     });
+
+    if (!result.ok) {
+      const message =
+        result.reason === 'max_attempts'
+          ? 'Verification code has exceeded maximum attempts'
+          : 'Invalid or expired verification code';
+      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.InvalidOtp, message);
+    }
 
     const accessToken = await this.signAccessToken(result.user);
     return {
       accessToken,
       refreshToken: result.rawRefreshToken,
-      expiresInSeconds: this.accessTtlSeconds,
+      expiresInSeconds: this.config.jwtAccessTtlSeconds,
       user: toUserProfileDto(result.user),
     };
   }
 
   async refresh(rawRefreshToken: string): Promise<AuthTokensDto> {
     const tokenHash = sha256(rawRefreshToken);
-    const now = new Date();
 
-    const rotated = await this.prisma.$transaction(async (tx) => {
+    const rotated = await this.prisma.$transaction(async (tx): Promise<RefreshTxResult> => {
+      // Lock the refresh token row to serialize concurrent mobile refresh calls.
+      await tx.$queryRaw`SELECT id FROM refresh_tokens WHERE token_hash = ${tokenHash} FOR UPDATE`;
+      const now = new Date();
+
       const existing = await tx.refreshToken.findUnique({
         where: { tokenHash },
         include: { user: true },
       });
 
-      if (!existing || existing.revokedAt !== null || existing.expiresAt.getTime() <= now.getTime()) {
-        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Invalid or expired refresh token');
+      if (!existing) {
+        return { ok: false };
       }
 
-      await tx.refreshToken.update({
-        where: { id: existing.id },
-        data: { revokedAt: now },
-      });
+      if (existing.revokedAt !== null) {
+        // Reuse detection: if an already-rotated token is presented again, revoke its entire family.
+        if (existing.replacedByTokenId !== null) {
+          await tx.refreshToken.updateMany({
+            where: { familyId: existing.familyId, revokedAt: null },
+            data: { revokedAt: now },
+          });
+        }
+        return { ok: false };
+      }
+
+      if (existing.expiresAt.getTime() <= now.getTime()) {
+        return { ok: false };
+      }
 
       const nextRawToken = randomBytes(32).toString('hex');
-      await tx.refreshToken.create({
+      const nextToken = await tx.refreshToken.create({
         data: {
           userId: existing.userId,
+          familyId: existing.familyId,
           tokenHash: sha256(nextRawToken),
-          expiresAt: new Date(now.getTime() + this.refreshTtlSeconds * 1000),
+          expiresAt: new Date(now.getTime() + this.config.jwtRefreshTtlSeconds * 1000),
         },
       });
 
-      return { user: existing.user, nextRawToken };
+      await tx.refreshToken.update({
+        where: { id: existing.id },
+        data: {
+          revokedAt: now,
+          replacedByTokenId: nextToken.id,
+        },
+      });
+
+      return { ok: true, user: existing.user, nextRawToken };
     });
+
+    if (!rotated.ok) {
+      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Invalid or expired refresh token');
+    }
 
     const accessToken = await this.signAccessToken(rotated.user);
     return {
       accessToken,
       refreshToken: rotated.nextRawToken,
-      expiresInSeconds: this.accessTtlSeconds,
+      expiresInSeconds: this.config.jwtAccessTtlSeconds,
       user: toUserProfileDto(rotated.user),
     };
   }
@@ -216,17 +257,24 @@ export class AuthService {
   }
 
   async updateMe(userId: string, displayName: string): Promise<UserProfileDto> {
-    const user = await this.prisma.user.update({
-      where: { id: userId },
-      data: { displayName },
-    });
-    return toUserProfileDto(user);
+    try {
+      const user = await this.prisma.user.update({
+        where: { id: userId },
+        data: { displayName },
+      });
+      return toUserProfileDto(user);
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+        throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Account not found');
+      }
+      throw error;
+    }
   }
 
   private signAccessToken(user: User): Promise<string> {
     return this.jwtService.signAsync(
       { sub: user.id, email: user.email, type: 'access' },
-      { secret: this.accessSecret, expiresIn: this.accessTtlSeconds },
+      { secret: this.config.jwtAccessSecret, expiresIn: this.config.jwtAccessTtlSeconds },
     );
   }
 }

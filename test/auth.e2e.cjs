@@ -109,4 +109,42 @@ test('Email OTP auth, JWT guard, profile, refresh rotation, and logout', { timeo
   const out = await req('POST', '/auth/logout', { refreshToken: rotated.refreshToken }, 200, rotated.accessToken);
   assert.equal(out.loggedOut, true);
   await req('POST', '/auth/refresh', { refreshToken: rotated.refreshToken }, 401);
+
+  // OTP_MAX_ATTEMPTS persists across wrong attempts and locks out even the valid code
+  const bruteEmail = `brute-${Date.now()}@hcmut.edu.vn`;
+  await req('POST', '/auth/otp/request', { email: bruteEmail }, 200);
+  const bruteMail = readLastMail(bruteEmail);
+  const bruteCode = bruteMail.text.match(/\b(\d{6})\b/)[1];
+  const wrongCode = bruteCode === '000000' ? '999999' : '000000';
+  for (let i = 0; i < 5; i++) {
+    const attempt = await req('POST', '/auth/otp/verify', { email: bruteEmail, code: wrongCode }, 401);
+    assert.equal(attempt.code, 'INVALID_OTP');
+  }
+  const lockedOut = await req('POST', '/auth/otp/verify', { email: bruteEmail, code: bruteCode }, 401);
+  assert.equal(lockedOut.code, 'INVALID_OTP');
+  assert.match(lockedOut.message, /maximum attempts/i);
+
+  // Concurrent refresh race: strictly one succeeds, reuse revokes the token family
+  const raceEmail = `race-${Date.now()}@hcmut.edu.vn`;
+  await req('POST', '/auth/otp/request', { email: raceEmail }, 200);
+  const raceCode = readLastMail(raceEmail).text.match(/\b(\d{6})\b/)[1];
+  const initialTokens = await req('POST', '/auth/otp/verify', { email: raceEmail, code: raceCode }, 200);
+
+  const [r1, r2] = await Promise.all([
+    fetch(`${base}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: initialTokens.refreshToken }),
+    }),
+    fetch(`${base}/auth/refresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken: initialTokens.refreshToken }),
+    }),
+  ]);
+  const statuses = [r1.status, r2.status].sort();
+  assert.deepEqual(statuses, [200, 401]);
+  const winnerBody = r1.status === 200 ? await r1.json() : await r2.json();
+  // Because the losing concurrent call replayed an already-rotated token, the family was revoked.
+  await req('POST', '/auth/refresh', { refreshToken: winnerBody.refreshToken }, 401);
 });

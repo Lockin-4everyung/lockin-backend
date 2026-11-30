@@ -13,7 +13,5 @@ services:
         sync: false
       - key: JWT_ACCESS_SECRET
         generateValue: true
-      - key: JWT_REFRESH_SECRET
-        generateValue: true
       - key: INVITE_TOKEN_SECRET
         generateValue: true

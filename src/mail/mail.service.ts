@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { appendFile } from 'node:fs/promises';
 import * as nodemailer from 'nodemailer';
+import { AppConfigService } from '../config/app-config.service';
 
 export interface OutgoingMail {
   to: string;
@@ -15,13 +16,13 @@ export class MailService {
   private readonly transporter: nodemailer.Transporter | null;
   private readonly fromAddress: string;
 
-  constructor() {
-    this.fromAddress = process.env.MAIL_FROM || 'LockIn <no-reply@lockin.local>';
-    const host = process.env.SMTP_HOST?.trim();
+  constructor(private readonly config: AppConfigService) {
+    this.fromAddress = this.config.mailFrom;
+    const host = this.config.smtpHost;
     if (host) {
-      const port = Number(process.env.SMTP_PORT ?? 587);
-      const user = process.env.SMTP_USER?.trim();
-      const pass = process.env.SMTP_PASS;
+      const port = this.config.smtpPort;
+      const user = this.config.smtpUser;
+      const pass = this.config.smtpPass;
       this.transporter = nodemailer.createTransport({
         host,
         port,
@@ -34,7 +35,7 @@ export class MailService {
   }
 
   async send(mail: OutgoingMail): Promise<void> {
-    const captureFile = process.env.NODE_ENV !== 'production' ? process.env.MAIL_CAPTURE_FILE : undefined;
+    const captureFile = this.config.mailCaptureFile;
     if (captureFile) {
       await appendFile(
         captureFile,
@@ -54,7 +55,7 @@ export class MailService {
       return;
     }
 
-    if (process.env.NODE_ENV !== 'test') {
+    if (!this.config.isTest) {
       this.logger.log(`[DEV MAIL] subject="${mail.subject}" (SMTP_HOST not configured)`);
     }
   }
