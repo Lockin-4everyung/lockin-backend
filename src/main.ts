@@ -4,6 +4,7 @@ import { Logger, ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { AppConfigService } from './config/app-config.service';
 
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule);
@@ -32,11 +33,8 @@ async function bootstrap(): Promise<void> {
     swaggerOptions: { tryItOutEnabled: true, persistAuthorization: false },
   });
 
-  const port = Number(process.env.PORT ?? 3000);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error('PORT must be an integer between 0 and 65535');
-  }
-  await app.listen(port, '0.0.0.0');
+  const appConfig = app.get(AppConfigService);
+  await app.listen(appConfig.port, '0.0.0.0');
   Logger.log(`Swagger: ${await app.getUrl()}/api/docs`, 'Bootstrap');
 }
 

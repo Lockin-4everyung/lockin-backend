@@ -3,7 +3,7 @@ import { Prisma } from '@prisma/client';
 import { AuthUser } from '../auth/auth.types';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
-import { buildInviteUrl, decryptInviteToken, sha256Hex } from '../common/token-crypto';
+import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -13,8 +13,12 @@ const cooldownMs = 60_000;
 
 @Injectable()
 export class InvitationsService {
-  constructor(private readonly prisma: PrismaService, private readonly commands: IdempotencyService,
-    private readonly mail: MailService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly commands: IdempotencyService,
+    private readonly mail: MailService,
+    private readonly tokenCrypto: TokenCryptoService,
+  ) {}
 
   async listPending(actor: AuthUser) {
     const now = new Date();
@@ -30,10 +34,15 @@ export class InvitationsService {
       select: {
         id: true,
         expiresAt: true,
-        commitment: { select: {
-          purpose: true, startsAt: true, endsAt: true, displayTimezone: true,
-          creator: { select: { displayName: true } },
-        } },
+        commitment: {
+          select: {
+            purpose: true,
+            startsAt: true,
+            endsAt: true,
+            displayTimezone: true,
+            creator: { select: { displayName: true } },
+          },
+        },
       },
     });
     return {
@@ -53,8 +62,13 @@ export class InvitationsService {
 
   private async lookup(db: Prisma.TransactionClient, hash: string, email: string, now: Date) {
     const slot = await db.invitation.findFirst({
-      where: { targetEmail: email, revokedAt: null, expiresAt: { gt: now }, membership: { response: 'pending' },
-        commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink: { tokenHash: hash, revokedAt: null } } },
+      where: {
+        targetEmail: email,
+        revokedAt: null,
+        expiresAt: { gt: now },
+        membership: { response: 'pending' },
+        commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink: { tokenHash: hash, revokedAt: null } },
+      },
       include: { commitment: { include: { creator: { select: { displayName: true } } } } },
     });
     if (!slot) throw unavailable();
@@ -62,25 +76,37 @@ export class InvitationsService {
   }
 
   async preview(actor: AuthUser, token: string) {
-    const { commitment: c } = await this.lookup(this.prisma, sha256Hex(token), actor.email, new Date());
-    return { inviterName: c.creator.displayName ?? 'LockIn member', purpose: c.purpose,
-      startsAt: c.startsAt.toISOString(), endsAt: c.endsAt.toISOString(), displayTimezone: c.displayTimezone,
-      policy: { respondBefore: c.startsAt.toISOString() } };
+    const { commitment: c } = await this.lookup(this.prisma, this.tokenCrypto.sha256Hex(token), actor.email, new Date());
+    return {
+      inviterName: c.creator.displayName ?? 'LockIn member',
+      purpose: c.purpose,
+      startsAt: c.startsAt.toISOString(),
+      endsAt: c.endsAt.toISOString(),
+      displayTimezone: c.displayTimezone,
+      policy: { respondBefore: c.startsAt.toISOString() },
+    };
   }
 
   async respond(actor: AuthUser, token: string, action: 'accept' | 'decline', requestId?: string) {
-    const hash = sha256Hex(token);
-    const { body } = await this.commands.execute({ actorId: actor.userId, requestId,
-      command: 'respond_invitation', payload: { hash, action }, handler: async (tx, now) => {
+    const hash = this.tokenCrypto.sha256Hex(token);
+    const { body } = await this.commands.execute({
+      actorId: actor.userId,
+      requestId,
+      command: 'respond_invitation',
+      payload: { hash, action },
+      handler: async (tx, now) => {
         const link = await tx.inviteLink.findUnique({ where: { tokenHash: hash } });
         if (!link) throw unavailable();
         await this.prisma.lockCommitment(tx, link.commitmentId);
         const slot = await this.lookup(tx, hash, actor.email, now);
         const response = action === 'accept' ? 'accepted' : 'declined';
-        await tx.membership.update({ where: { id: slot.membershipId },
-          data: { response, userId: actor.userId, respondedAt: now } });
+        await tx.membership.update({
+          where: { id: slot.membershipId },
+          data: { response, userId: actor.userId, respondedAt: now },
+        });
         return { commitmentId: slot.commitmentId, response, respondedAt: now.toISOString() };
-      } });
+      },
+    });
     return body;
   }
 
@@ -90,9 +116,19 @@ export class InvitationsService {
       await this.prisma.lockCommitment(tx, id);
       const now = new Date();
       const slot = await tx.invitation.findFirst({
-        where: { id: invitationId, commitmentId: id, expiresAt: { gt: now }, revokedAt: null,
-          membership: { response: 'pending' }, commitment: { creatorId: actor.userId, cancelledAt: null,
-            startsAt: { gt: now }, inviteLink: { revokedAt: null, encryptedToken: { not: null } } } },
+        where: {
+          id: invitationId,
+          commitmentId: id,
+          expiresAt: { gt: now },
+          revokedAt: null,
+          membership: { response: 'pending' },
+          commitment: {
+            creatorId: actor.userId,
+            cancelledAt: null,
+            startsAt: { gt: now },
+            inviteLink: { revokedAt: null, encryptedToken: { not: null } },
+          },
+        },
         include: { commitment: { include: { inviteLink: true } } },
       });
       const encrypted = slot?.commitment.inviteLink?.encryptedToken;
@@ -101,10 +137,13 @@ export class InvitationsService {
       if (last && now.getTime() - last.getTime() < cooldownMs) {
         throw domainError(HttpStatus.CONFLICT, ErrorCode.CooldownActive, 'Please wait before resending');
       }
-      const url = buildInviteUrl(decryptInviteToken(encrypted));
+      const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
       await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });
-      return { to: slot.targetEmail, subject: 'LockIn study invite reminder',
-        text: `Open your LockIn study invitation: ${url}` };
+      return {
+        to: slot.targetEmail,
+        subject: 'LockIn study invite reminder',
+        text: `Open your LockIn study invitation: ${url}`,
+      };
     });
     await this.mail.send(mail);
     return { sent: true };

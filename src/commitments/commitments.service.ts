@@ -13,13 +13,7 @@ import { AuthUser } from '../auth/auth.types';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { computeEffectiveStatus, isBeforeModifyCutoff } from '../common/time';
-import {
-  buildInviteUrl,
-  decryptInviteToken,
-  encryptInviteToken,
-  generateInviteToken,
-  sha256Hex,
-} from '../common/token-crypto';
+import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
@@ -53,6 +47,7 @@ export class CommitmentsService {
     private readonly prisma: PrismaService,
     private readonly idempotency: IdempotencyService,
     private readonly mailService: MailService,
+    private readonly tokenCrypto: TokenCryptoService,
   ) {}
 
   async create(
@@ -99,8 +94,8 @@ export class CommitmentsService {
         const creator = await tx.user.findUnique({ where: { id: actor.userId } });
         inviterLabel = creator?.displayName || actor.email;
 
-        const rawToken = generateInviteToken();
-        const inviteUrl = buildInviteUrl(rawToken);
+        const rawToken = this.tokenCrypto.generateInviteToken();
+        const inviteUrl = this.tokenCrypto.buildInviteUrl(rawToken);
 
         const created = await tx.commitment.create({
           data: {
@@ -112,8 +107,8 @@ export class CommitmentsService {
             color: input.color ?? null,
             inviteLink: {
               create: {
-                tokenHash: sha256Hex(rawToken),
-                encryptedToken: encryptInviteToken(rawToken),
+                tokenHash: this.tokenCrypto.sha256Hex(rawToken),
+                encryptedToken: this.tokenCrypto.encryptInviteToken(rawToken),
               },
             },
           },
@@ -292,16 +287,21 @@ export class CommitmentsService {
         inviterLabel = creatorUser?.displayName || actor.email;
 
         if (existing.inviteLink?.encryptedToken) {
-          inviteUrlForMail = buildInviteUrl(decryptInviteToken(existing.inviteLink.encryptedToken));
+          inviteUrlForMail = this.tokenCrypto.buildInviteUrl(
+            this.tokenCrypto.decryptInviteToken(existing.inviteLink.encryptedToken),
+          );
         } else if (existing.inviteLink && input.inviteeEmails?.some((email) =>
           !existing.invitations.some((inv) => inv.revokedAt === null && inv.targetEmail === email),
         )) {
-          const rawToken = generateInviteToken();
+          const rawToken = this.tokenCrypto.generateInviteToken();
           await tx.inviteLink.update({
             where: { commitmentId: id },
-            data: { tokenHash: sha256Hex(rawToken), encryptedToken: encryptInviteToken(rawToken) },
+            data: {
+              tokenHash: this.tokenCrypto.sha256Hex(rawToken),
+              encryptedToken: this.tokenCrypto.encryptInviteToken(rawToken),
+            },
           });
-          inviteUrlForMail = buildInviteUrl(rawToken);
+          inviteUrlForMail = this.tokenCrypto.buildInviteUrl(rawToken);
         }
 
         await tx.commitment.update({
@@ -743,7 +743,9 @@ export class CommitmentsService {
         commitment.inviteLink?.encryptedToken &&
         commitment.inviteLink.revokedAt === null &&
         commitment.cancelledAt === null
-          ? buildInviteUrl(decryptInviteToken(commitment.inviteLink.encryptedToken))
+          ? this.tokenCrypto.buildInviteUrl(
+              this.tokenCrypto.decryptInviteToken(commitment.inviteLink.encryptedToken),
+            )
           : null;
     }
 

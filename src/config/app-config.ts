@@ -1,0 +1,120 @@
+export type NodeEnv = 'development' | 'test' | 'production';
+
+export interface AppConfig {
+  nodeEnv: NodeEnv;
+  port: number;
+  databaseUrl: string;
+  jwtAccessSecret: string;
+  jwtAccessTtlSeconds: number;
+  jwtRefreshTtlSeconds: number;
+  inviteTokenSecret: string;
+  inviteLinkBaseUrl: string;
+  mailFrom: string;
+  smtpHost?: string;
+  smtpPort: number;
+  smtpUser?: string;
+  smtpPass?: string;
+  mailCaptureFile?: string;
+}
+
+const DEV_FALLBACK_SECRET = 'lockin-local-dev-access-secret-key-2026';
+const PLACEHOLDER_PREFIX = 'replace-with-';
+const MIN_PRODUCTION_SECRET_LENGTH = 32;
+
+function parsePositiveInt(raw: unknown, fallback: number, name: string): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function parsePort(raw: unknown): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return 3000;
+  }
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error('PORT must be an integer between 0 and 65535');
+  }
+  return port;
+}
+
+function parseNodeEnv(raw: unknown): NodeEnv {
+  const value = typeof raw === 'string' && raw.trim() ? raw.trim() : 'development';
+  if (value !== 'development' && value !== 'test' && value !== 'production') {
+    throw new Error(`NODE_ENV must be one of development, test, production (got "${value}")`);
+  }
+  return value;
+}
+
+function assertStrongProductionSecret(value: string | undefined, name: string): string {
+  const trimmed = value?.trim();
+  if (!trimmed) {
+    throw new Error(`${name} is required in production`);
+  }
+  if (
+    trimmed.length < MIN_PRODUCTION_SECRET_LENGTH ||
+    trimmed === DEV_FALLBACK_SECRET ||
+    trimmed.startsWith(PLACEHOLDER_PREFIX)
+  ) {
+    throw new Error(
+      `${name} must be a strong secret of at least ${MIN_PRODUCTION_SECRET_LENGTH} characters in production`,
+    );
+  }
+  return trimmed;
+}
+
+export function validateEnv(raw: Record<string, unknown>): AppConfig {
+  const nodeEnv = parseNodeEnv(raw.NODE_ENV);
+  const isProd = nodeEnv === 'production';
+
+  const databaseUrl = typeof raw.DATABASE_URL === 'string' ? raw.DATABASE_URL.trim() : '';
+  if (!databaseUrl) {
+    throw new Error('DATABASE_URL is required');
+  }
+
+  const rawJwtSecret = typeof raw.JWT_ACCESS_SECRET === 'string' ? raw.JWT_ACCESS_SECRET.trim() : '';
+  const jwtAccessSecret = isProd
+    ? assertStrongProductionSecret(rawJwtSecret, 'JWT_ACCESS_SECRET')
+    : rawJwtSecret || DEV_FALLBACK_SECRET;
+
+  const rawInviteSecret = typeof raw.INVITE_TOKEN_SECRET === 'string' ? raw.INVITE_TOKEN_SECRET.trim() : '';
+  const inviteTokenSecret = isProd
+    ? assertStrongProductionSecret(rawInviteSecret, 'INVITE_TOKEN_SECRET')
+    : rawInviteSecret || jwtAccessSecret;
+
+  const inviteLinkBaseUrl = (
+    (typeof raw.INVITE_LINK_BASE_URL === 'string' && raw.INVITE_LINK_BASE_URL.trim()) ||
+    'lockin://invite'
+  ).replace(/\/+$/, '');
+
+  const smtpHost = typeof raw.SMTP_HOST === 'string' && raw.SMTP_HOST.trim() ? raw.SMTP_HOST.trim() : undefined;
+  const smtpUser = typeof raw.SMTP_USER === 'string' && raw.SMTP_USER.trim() ? raw.SMTP_USER.trim() : undefined;
+  const smtpPass = typeof raw.SMTP_PASS === 'string' ? raw.SMTP_PASS : undefined;
+  const mailCaptureFile =
+    !isProd && typeof raw.MAIL_CAPTURE_FILE === 'string' && raw.MAIL_CAPTURE_FILE.trim()
+      ? raw.MAIL_CAPTURE_FILE.trim()
+      : undefined;
+
+  return {
+    nodeEnv,
+    port: parsePort(raw.PORT),
+    databaseUrl,
+    jwtAccessSecret,
+    jwtAccessTtlSeconds: parsePositiveInt(raw.JWT_ACCESS_TTL_SECONDS, 900, 'JWT_ACCESS_TTL_SECONDS'),
+    jwtRefreshTtlSeconds: parsePositiveInt(raw.JWT_REFRESH_TTL_SECONDS, 2592000, 'JWT_REFRESH_TTL_SECONDS'),
+    inviteTokenSecret,
+    inviteLinkBaseUrl,
+    mailFrom:
+      (typeof raw.MAIL_FROM === 'string' && raw.MAIL_FROM.trim()) || 'LockIn <no-reply@lockin.local>',
+    smtpHost,
+    smtpPort: parsePositiveInt(raw.SMTP_PORT, 587, 'SMTP_PORT'),
+    smtpUser,
+    smtpPass,
+    mailCaptureFile,
+  };
+}

@@ -9,6 +9,49 @@ const {
   isBeforeModifyCutoff,
 } = require('../dist/common/time');
 const { hashCommandPayload } = require('../dist/common/idempotency.service');
+const { validateEnv } = require('../dist/config/app-config');
+
+test('validateEnv enforces strong secrets in production and allows dev defaults', () => {
+  assert.throws(
+    () => validateEnv({ NODE_ENV: 'production', DATABASE_URL: 'postgresql://localhost/db' }),
+    /JWT_ACCESS_SECRET is required in production/,
+  );
+  assert.throws(
+    () =>
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://localhost/db',
+        JWT_ACCESS_SECRET: 'lockin-local-dev-access-secret-key-2026',
+        INVITE_TOKEN_SECRET: 'a'.repeat(32),
+      }),
+    /JWT_ACCESS_SECRET must be a strong secret/,
+  );
+  assert.throws(
+    () =>
+      validateEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://localhost/db',
+        JWT_ACCESS_SECRET: 'a'.repeat(32),
+      }),
+    /INVITE_TOKEN_SECRET is required in production/,
+  );
+  const prod = validateEnv({
+    NODE_ENV: 'production',
+    DATABASE_URL: 'postgresql://localhost/db',
+    JWT_ACCESS_SECRET: 'a'.repeat(32),
+    INVITE_TOKEN_SECRET: 'b'.repeat(32),
+    MAIL_CAPTURE_FILE: '/tmp/should-be-ignored',
+  });
+  assert.equal(prod.mailCaptureFile, undefined);
+  assert.equal(prod.port, 3000);
+
+  const dev = validateEnv({
+    NODE_ENV: 'development',
+    DATABASE_URL: 'postgresql://localhost/db',
+  });
+  assert.ok(dev.jwtAccessSecret.length >= 32);
+  assert.equal(dev.inviteTokenSecret, dev.jwtAccessSecret);
+});
 
 test('time helpers enforce exact LockIn boundary rules', () => {
   const start = new Date('2026-12-01T10:00:00.000Z');
