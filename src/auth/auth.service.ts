@@ -4,7 +4,7 @@ import { Prisma, User } from '@prisma/client';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { AppConfigService } from '../config/app-config.service';
-import { MailService } from '../mail/mail.service';
+import { MailOutboxService } from '../mail/mail-outbox.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthTokensDto, OtpRequestedDto, UserProfileDto } from './dto/auth.dto';
 
@@ -43,7 +43,7 @@ export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
-    private readonly mailService: MailService,
+    private readonly mailOutbox: MailOutboxService,
     private readonly config: AppConfigService,
   ) {}
 
@@ -69,19 +69,23 @@ export class AuthService {
     const code = String(randomInt(100000, 1000000));
     const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
 
-    await this.prisma.otpChallenge.create({
-      data: {
-        email,
-        codeHash: hashOtpCode(email, code),
-        expiresAt,
-      },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.otpChallenge.create({
+        data: {
+          email,
+          codeHash: hashOtpCode(email, code),
+          expiresAt,
+        },
+      });
+
+      await this.mailOutbox.enqueue(tx, {
+        to: email,
+        subject: 'LockIn verification code',
+        text: `Your LockIn verification code is ${code}. It expires in 10 minutes.`,
+      });
     });
 
-    await this.mailService.send({
-      to: email,
-      subject: 'LockIn verification code',
-      text: `Your LockIn verification code is ${code}. It expires in 10 minutes.`,
-    });
+    await this.mailOutbox.dispatchAfterCommit();
 
     return {
       message: 'If the email is valid, a verification code has been sent.',

@@ -185,4 +185,7 @@ export class ScheduleResponseDto {
 
   @ApiProperty({ type: [ScheduleItemDto] })
   items!: ScheduleItemDto[];
+
+  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  nextCursor!: string | null;
 }

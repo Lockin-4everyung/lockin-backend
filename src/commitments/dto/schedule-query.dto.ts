@@ -1,6 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
-import { IsIn, IsOptional, IsString, MaxLength } from 'class-validator';
+import { Transform, Type } from 'class-transformer';
+import { IsIn, IsInt, IsOptional, IsString, IsUUID, Max, MaxLength, Min } from 'class-validator';
 
 export class ScheduleQueryDto {
   @ApiPropertyOptional({ enum: ['upcoming', 'history', 'all'], default: 'all' })
@@ -24,4 +24,17 @@ export class ScheduleQueryDto {
   @IsOptional()
   @IsIn(['completed', 'left_early', 'unconfirmed', 'not_confirmed'])
   filter?: 'completed' | 'left_early' | 'unconfirmed' | 'not_confirmed';
+
+  @ApiPropertyOptional({ format: 'uuid', description: 'Opaque cursor (commitment ID) for pagination' })
+  @IsOptional()
+  @IsUUID()
+  cursor?: string;
+
+  @ApiPropertyOptional({ minimum: 1, maximum: 100, default: 50 })
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(100)
+  limit?: number;
 }
