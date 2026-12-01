@@ -189,3 +189,14 @@ export class ScheduleResponseDto {
   @ApiPropertyOptional({ format: 'uuid', nullable: true })
   nextCursor!: string | null;
 }
+
+export class WithdrawResponseDto {
+  @ApiProperty({ format: 'uuid' })
+  commitmentId!: string;
+
+  @ApiProperty({ enum: ['declined'] })
+  response!: 'declined';
+
+  @ApiProperty({ format: 'date-time' })
+  respondedAt!: string;
+}

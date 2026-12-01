@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ApiErrorDto } from '../common/api-error.dto';
 import { AuthService } from './auth.service';
@@ -7,11 +7,10 @@ import { CurrentUser } from './current-user.decorator';
 import { Public } from './public.decorator';
 import {
   AuthTokensDto,
+  LogoutResponseDto,
   OtpRequestedDto,
   RefreshTokenDto,
   RequestOtpDto,
-  UpdateProfileDto,
-  UserProfileDto,
   VerifyOtpDto,
 } from './dto/auth.dto';
 
@@ -58,38 +57,12 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Revoke the current refresh token' })
+  @ApiOkResponse({ type: LogoutResponseDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
   logout(
     @CurrentUser() user: AuthUser,
     @Body() body: RefreshTokenDto,
-  ): Promise<{ loggedOut: true }> {
+  ): Promise<LogoutResponseDto> {
     return this.authService.logout(user.userId, body.refreshToken);
-  }
-}
-
-@ApiTags('Auth')
-@ApiBearerAuth()
-@Controller('me')
-export class MeController {
-  constructor(private readonly authService: AuthService) {}
-
-  @Get()
-  @ApiOperation({ summary: 'Get the authenticated user profile' })
-  @ApiOkResponse({ type: UserProfileDto })
-  @ApiResponse({ status: 401, type: ApiErrorDto })
-  getMe(@CurrentUser() user: AuthUser): Promise<UserProfileDto> {
-    return this.authService.getMe(user.userId);
-  }
-
-  @Patch()
-  @ApiOperation({ summary: 'Update display name for the authenticated user' })
-  @ApiOkResponse({ type: UserProfileDto })
-  @ApiResponse({ status: 400, type: ApiErrorDto })
-  @ApiResponse({ status: 401, type: ApiErrorDto })
-  updateMe(
-    @CurrentUser() user: AuthUser,
-    @Body() body: UpdateProfileDto,
-  ): Promise<UserProfileDto> {
-    return this.authService.updateMe(user.userId, body.displayName);
   }
 }

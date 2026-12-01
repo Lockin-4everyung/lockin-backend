@@ -24,7 +24,7 @@ import { ApiErrorDto } from '../common/api-error.dto';
 import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
 import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
 import { CommitmentsService } from './commitments.service';
-import { CommitmentDetailDto } from './dto/commitment.dto';
+import { CommitmentDetailDto, WithdrawResponseDto } from './dto/commitment.dto';
 import { CreateCommitmentDto } from './dto/create-commitment.dto';
 import { UpdateCommitmentDto } from './dto/update-commitment.dto';
 
@@ -104,6 +104,7 @@ export class CommitmentsController {
   @ApiOperation({ summary: 'Withdraw acceptance after the commitment schedule has changed' })
   @ApiParam({ name: 'id', description: 'Commitment UUID' })
   @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiOkResponse({ type: WithdrawResponseDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
   @ApiResponse({ status: 403, type: ApiErrorDto })
   @ApiResponse({ status: 404, type: ApiErrorDto })
@@ -112,7 +113,7 @@ export class CommitmentsController {
     @CurrentUser() actor: AuthUser,
     @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
     @IdempotencyKey() idempotencyKey?: string,
-  ): Promise<{ commitmentId: string; response: 'declined'; respondedAt: string }> {
+  ): Promise<WithdrawResponseDto> {
     return this.commitments.withdrawAfterChange(actor, id, idempotencyKey);
   }
 }
