@@ -1,47 +1,182 @@
 # LockIn Backend API
 
-Backend MVP dùng NestJS, TypeScript, Prisma và PostgreSQL. Bản demo lưu trong bộ nhớ vẫn nằm trên nhánh `bt-week4`.
+REST API backend cho ứng dụng di động **LockIn** — nền tảng cam kết học tập theo nhóm nhỏ (tạo buổi hẹn học → mời bạn bằng link gắn email → RSVP → check-in theo giờ chuẩn server → tự báo kết quả).
 
-## Chạy local
+> Bản demo lưu trong bộ nhớ (tuần 4) vẫn được lưu trữ trên nhánh `bt-week4`.
 
-Yêu cầu Node.js 22, npm và Podman có Compose provider.
+---
+
+## 1. Tổng quan dự án
+
+### Tech Stack
+- **Runtime & Framework**: Node.js 22, TypeScript 5.9, NestJS 11 (`@nestjs/platform-express`)
+- **Database & ORM**: PostgreSQL 17, Prisma 6
+- **Auth & Security**: Email OTP (6 số), JWT Access Token + Opaque Refresh Token rotation (có Token Family reuse detection), `helmet`, `compression`, `@nestjs/throttler`
+- **API Docs**: OpenAPI 3 / Swagger (`/api/docs`, `/api/docs-json`)
+
+### Kiến trúc & Design Patterns nổi bật
+- **Modular NestJS Architecture**: Chia module độc lập theo domain (`AuthModule`, `UsersModule`, `CommitmentsModule`, `InvitationsModule`, `ParticipationModule`, `HealthModule`) và hạ tầng (`AppConfigModule`, `PrismaModule`, `CommonModule`, `MailModule`).
+- **Repository + Mapper + Lightweight CQRS**: Tách truy vấn Prisma (`CommitmentsRepository`), chuyển đổi DTO (`CommitmentsMapper`) và truy vấn đọc tối ưu có cursor pagination (`ScheduleQueryService`).
+- **Idempotency Pattern**: Bảo vệ các thao tác ghi trên mạng mobile chập chờn qua `Idempotency-Key` + `pg_advisory_xact_lock` + `command_receipts` (canonical SHA-256 payload hash).
+- **Concurrency Control**: Kết hợp Pessimistic Lock (`SELECT ... FOR UPDATE`) cho state transition và Optimistic Lock (`version`) cho cập nhật buổi học.
+- **Transactional Mail Outbox & Strategy Pattern**: Ghi email vào bảng `mail_outbox` trong cùng DB transaction và xử lý bằng atomic lease claim (`FOR UPDATE SKIP LOCKED`), tách transport qua `MAIL_TRANSPORT` (`SMTP` / `FileCapture` / `DevLog`).
+- **Mobile-friendly HTTP**: Prefix version `/api/v1/*`, `ETag`/`304 Not Modified` cho polling, `X-Server-Time` đồng bộ đồng hồ, `X-Request-Id` truy vết và error contract thống nhất (`AllExceptionsFilter`).
+
+### Cấu trúc thư mục
+```text
+lockin-backend/
+├── prisma/
+│   ├── schema.prisma          # Data model (User, OtpChallenge, RefreshToken, Commitment, Membership, Invitation, InviteLink, CheckIn, Outcome, CommandReceipt, MailOutbox)
+│   └── migrations/            # SQL migrations
+├── src/
+│   ├── auth/                  # Email OTP, JWT AuthGuard (APP_GUARD + @Public), refresh token rotation
+│   ├── users/                 # Profile (/api/v1/me)
+│   ├── commitments/           # CRUD commitment, cancel, withdraw, Repository, Mapper, ScheduleQueryService
+│   ├── invitations/           # Pending inbox, preview/respond by token, resend cooldown
+│   ├── participation/         # Check-in window classification & self-report outcome
+│   ├── mail/                  # MailService, MailOutboxService, MailTemplateService, transports/
+│   ├── common/                # Error codes, AllExceptionsFilter, EtagInterceptor, RequestContextInterceptor, Pipes, Decorators, IdempotencyService, TokenCryptoService
+│   ├── config/                # Fail-fast env validation (@nestjs/config)
+│   ├── health/                # /health, /health/live, /health/ready
+│   └── prisma/                # PrismaService & row lock helper
+├── test/                      # Unit tests (@nestjs/testing) & HTTP E2E tests (node:test)
+├── docker-compose.yml         # PostgreSQL 17 local (port 5434)
+└── render.yaml                # Cấu hình deploy Render
+```
+
+---
+
+## 2. Chạy nhanh trên máy local (Quickstart)
+
+### Yêu cầu môi trường
+- **Node.js 22.x** và **npm** (có thể dùng `nvm use` theo `.node-version`)
+- **Docker** hoặc **Podman** có Compose provider (để chạy PostgreSQL 17)
+
+### Các bước dựng & chạy trong ~1 phút
 
 ```bash
+# 1. Clone repo và vào thư mục dự án
+git clone git@github.com:Lockin-4everyung/lockin-backend.git
+cd lockin-backend
+
+# 2. Tạo file biến môi trường local
 cp .env.example .env
-podman compose up -d postgres
+
+# 3. Khởi động PostgreSQL 17 (chọn 1 trong 2 lệnh tùy công cụ máy bạn)
+docker compose up -d postgres
+# hoặc dùng Podman:
+# podman compose up -d postgres
+
+# 4. Cài dependencies
 npm ci
+
+# 5. Chạy Prisma migrations
 npm run prisma:deploy
+
+# 6. Build và khởi chạy server
 npm start
 ```
 
-Swagger: <http://localhost:3000/api/docs>; OpenAPI JSON: <http://localhost:3000/api/docs-json>; kiểm tra database: <http://localhost:3000/health>. Dùng `Authorization: Bearer <accessToken>` cho các route cần đăng nhập. Cấu hình SMTP để gửi email thật; để trống SMTP khi chạy kiểm thử với mail capture.
+Khi server lên thành công, console sẽ in:
+```text
+[Nest] ... LOG [Bootstrap] Swagger: http://[::1]:3000/api/docs
+```
 
-## API MVP (`/api/v1`)
+### Kiểm tra nhanh ngay sau khi chạy
+- **Health check (DB + server time)**: <http://localhost:3000/health>
+- **Liveness / Readiness**: <http://localhost:3000/health/live>, <http://localhost:3000/health/ready>
+- **Swagger UI**: <http://localhost:3000/api/docs>
+- **OpenAPI JSON**: <http://localhost:3000/api/docs-json>
+
+### Mẹo test đăng nhập OTP ở local không cần SMTP thật
+Mặc định nếu để trống `SMTP_HOST`, server sẽ không gửi mail ra ngoài (và không in mã OTP ra log để tránh lộ thông tin). Để đọc mã OTP và link mời khi dev local, thêm dòng sau vào `.env` rồi restart server:
+
+```env
+MAIL_CAPTURE_FILE="/tmp/lockin-mail.jsonl"
+```
+
+Sau đó gọi thử API xin OTP và xem mã trong file capture:
+
+```bash
+curl -X POST http://localhost:3000/api/v1/auth/otp/request \
+  -H "Content-Type: application/json" \
+  -d '{"email":"dev@hcmut.edu.vn"}'
+
+tail -n 1 /tmp/lockin-mail.jsonl
+```
+
+---
+
+## 3. Biến môi trường chính (`.env`)
+
+Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
+
+| Biến | Mặc định local | Ghi chú |
+| --- | --- | --- |
+| `PORT` | `3000` | Cổng HTTP server (`0..65535`) |
+| `NODE_ENV` | `development` | `development` \| `test` \| `production` |
+| `DATABASE_URL` | `postgresql://lockin:lockin_dev@127.0.0.1:5434/lockin?schema=public` | Kết nối PostgreSQL (port `5434` khớp `docker-compose.yml`) |
+| `JWT_ACCESS_SECRET` | Dev fallback (chỉ non-prod) | **Bắt buộc ≥ 32 ký tự** ở `production` |
+| `INVITE_TOKEN_SECRET` | Dùng theo `JWT_ACCESS_SECRET` ở dev | **Bắt buộc ≥ 32 ký tự** ở `production`; không đổi nếu chưa migrate link cũ |
+| `JWT_ACCESS_TTL_SECONDS` | `900` (15 phút) | Thời hạn Access Token |
+| `JWT_REFRESH_TTL_SECONDS` | `2592000` (30 ngày) | Thời hạn Refresh Token |
+| `INVITE_LINK_BASE_URL` | `lockin://invite` | Base URL deep link mời tham gia |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Rỗng | Cấu hình SMTP thật khi cần gửi mail |
+| `MAIL_CAPTURE_FILE` | Rỗng | Chỉ hoạt động ở non-production; ghi mail ra JSONL để dev/test |
+| `CORS_ORIGINS` | `*` ở dev, đóng ở prod | Danh sách origin cách nhau bằng dấu phẩy ở production |
+| `ENABLE_SWAGGER` | `true` ở dev, `false` ở prod | Bật/tắt `/api/docs` |
+| `THROTTLE_TTL_MS` / `THROTTLE_LIMIT` | `60000` / `120` | Giới hạn rate limit theo IP |
+
+---
+
+## 4. Các lệnh npm thường dùng
+
+| Lệnh | Chức năng |
+| --- | --- |
+| `npm start` | Build (`prisma generate` + `tsc`) và chạy `dist/main.js` |
+| `npm run build` | Generate Prisma Client và compile TypeScript |
+| `npm run build:watch` | Biên dịch TypeScript chế độ watch |
+| `npm run prisma:migrate` | Tạo và áp dụng migration mới trong quá trình phát triển |
+| `npm run prisma:deploy` | Áp dụng các migration đã commit (dùng cho local setup & CI/CD) |
+| `npm test` | Build + chạy toàn bộ Unit tests và E2E tests |
+| `npm run test:unit` | Chỉ chạy unit tests (`test/unit.test.cjs`, không cần DB) |
+| `npm run test:e2e` | Chạy E2E tests qua HTTP thật với PostgreSQL |
+| `npm run format:check` | Kiểm tra format code bằng Prettier |
+
+---
+
+## 5. Tổng quan API (`/api/v1`)
+
+Mọi route (trừ `/health*`, `/api/v1/auth/otp/*`, `/api/v1/auth/refresh`) đều yêu cầu header `Authorization: Bearer <accessToken>`.
 
 | Nhóm | Đường dẫn | Chức năng |
 | --- | --- | --- |
-| Health | `GET /health`, `GET /health/live`, `GET /health/ready` | Kiểm tra liveness/readiness (không gắn prefix version) |
-| Auth | `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify` | Đăng nhập bằng email OTP |
-| Auth | `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout`, `GET/PATCH /api/v1/me` | Token và hồ sơ |
-| Commitments | `POST /api/v1/commitments`, `GET/PATCH /api/v1/commitments/:id` | Tạo, xem (`ETag`/`304`) hoặc cập nhật buổi học |
-| Commitments | `POST /api/v1/commitments/:id/cancel`, `POST /api/v1/commitments/:id/withdraw` | Hủy buổi hoặc rút lui sau đổi lịch |
-| Schedule | `GET /api/v1/schedule` | Lịch cá nhân, lịch sử, cursor pagination (`ETag`/`304`) |
-| Invitations | `GET /api/v1/me/invitations?status=pending` | Lời mời còn hiệu lực của tài khoản đăng nhập, không trả token hay roster |
-| Invitations | `GET /api/v1/invitations/by-token/:token`, `POST /api/v1/invitations/by-token/:token/respond` | Xem và trả lời lời mời theo email đăng nhập; `action` là `accept` hoặc `decline` |
-| Invitations | `POST /api/v1/commitments/:id/invitations/:invitationId/resend` | Người tạo gửi lại email sau thời gian chờ 60 giây |
-| Participation | `POST /api/v1/commitments/:id/check-in`, `POST /api/v1/commitments/:id/outcome` | Xác nhận tham gia và báo `value` là `left_early` hoặc `completed` |
+| **Health** | `GET /health`, `GET /health/live`, `GET /health/ready` | Liveness & readiness probes (không gắn prefix version) |
+| **Auth** | `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify` | Gửi & xác thực email OTP 6 số (tối đa 5 lần sai) |
+| **Auth** | `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Xoay vòng refresh token (có reuse detection) & đăng xuất |
+| **Users** | `GET /api/v1/me`, `PATCH /api/v1/me` | Xem và cập nhật `displayName` |
+| **Commitments** | `POST /api/v1/commitments`, `GET /api/v1/commitments/:id`, `PATCH /api/v1/commitments/:id` | Tạo, xem (`ETag`/`304`), cập nhật buổi học (yêu cầu `version`) |
+| **Commitments** | `POST /api/v1/commitments/:id/cancel`, `POST /api/v1/commitments/:id/withdraw` | Hủy buổi (creator) hoặc rút lui sau đổi lịch (invitee) |
+| **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`) |
+| **Invitations** | `GET /api/v1/me/invitations?status=pending` | Hộp thư lời mời còn hạn của tài khoản đăng nhập |
+| **Invitations** | `GET /api/v1/invitations/by-token/:token`, `POST /api/v1/invitations/by-token/:token/respond` | Xem & trả lời (`accept` / `decline`) theo đúng email được mời |
+| **Invitations** | `POST /api/v1/commitments/:id/invitations/:invitationId/resend` | Gửi lại email mời (cooldown 60 giây) |
+| **Participation** | `POST /api/v1/commitments/:id/check-in`, `POST /api/v1/commitments/:id/outcome` | Điểm danh (`startsAt - 5m` đến `< endsAt`) & báo `left_early` / `completed` |
 
-Gửi lại cùng `Idempotency-Key` và cùng payload cho các thao tác có khai báo header trong Swagger. PATCH commitment cần `version` hiện tại. Thời gian là ISO 8601 có timezone. Server mở check-in từ trước giờ bắt đầu 5 phút tới trước giờ kết thúc; `completed` chỉ báo được từ giờ kết thúc và cần check-in trước.
+### Quy ước quan trọng cho Mobile Client
+- **Idempotency**: Gửi `Idempotency-Key` (tối đa 128 ký tự) cho các thao tác ghi có khai báo trên Swagger để retry an toàn khi rớt mạng.
+- **Thời gian**: Mọi trường ngày giờ dùng ISO 8601 có timezone; `displayTimezone` phải là IANA timezone hợp lệ (vd: `Asia/Ho_Chi_Minh`). Đọc header `X-Server-Time` hoặc `serverNow` để đồng bộ countdown.
+- **Lỗi chuẩn hóa**: Mọi lỗi trả về dạng `{ statusCode, code, message, error, requestId }` (`VALIDATION_ERROR`, `AUTH_REQUIRED`, `INVALID_OTP`, `RATE_LIMITED`, `VERSION_CONFLICT`, `WINDOW_CLOSED`, ...).
 
-Link legacy chỉ lưu hash vẫn có thể dùng để RSVP nhưng không thể hiển thị lại hay gửi lại plaintext. Không đổi secret mã hóa link đang sử dụng nếu chưa có kế hoạch chuyển đổi dữ liệu. Trước khi deploy ngoài local, cấu hình PostgreSQL, SMTP và secrets riêng; không dùng các giá trị mẫu.
+---
 
-## Kiểm thử
-
-Tạo database PostgreSQL riêng và trỏ `DATABASE_URL` đến database đó trước khi chạy:
+## 6. Kiểm thử & Lưu ý vận hành
 
 ```bash
+# Nên trỏ DATABASE_URL tới database test riêng (không chạy trên DB production)
 npm run prisma:deploy
 npm test
 ```
 
-Suite chạy server HTTP thật và ghi dữ liệu kiểm thử; không chạy với database production. Nếu dùng SMTP thật trong môi trường phát triển, đặt `SMTP_HOST` rỗng cho lần chạy test.
+- Suite E2E khởi chạy server HTTP thật trên cổng ngẫu nhiên (`PORT=0`), dùng `MAIL_CAPTURE_FILE` tạm trong `/tmp` và ghi dữ liệu test vào PostgreSQL. Nếu bạn có cấu hình `SMTP_HOST` trong `.env`, hãy đặt `SMTP_HOST=""` khi chạy test.
+- **Deploy production**: `AppConfigModule` sẽ từ chối khởi động (fail-fast) nếu thiếu `DATABASE_URL`, `JWT_ACCESS_SECRET` hoặc `INVITE_TOKEN_SECRET` (hoặc secret < 32 ký tự / dùng giá trị mẫu). Xem cấu hình mẫu tại [`render.yaml`](./render.yaml).
