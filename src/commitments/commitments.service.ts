@@ -49,6 +49,8 @@ export class CommitmentsService {
       );
     }
 
+    const enqueuedMailIds: string[] = [];
+
     const { body, replayed } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,
@@ -114,17 +116,19 @@ export class CommitmentsService {
               expiresAt: startsAt,
             },
           });
-          await this.mailOutbox.enqueue(
-            tx,
-            this.mailTemplates.studyInvite({
-              to: email,
-              inviterLabel,
-              purpose: input.purpose,
-              startsAt: input.startsAt,
-              endsAt: input.endsAt,
-              displayTimezone: input.displayTimezone,
-              inviteUrl,
-            }),
+          enqueuedMailIds.push(
+            await this.mailOutbox.enqueue(
+              tx,
+              this.mailTemplates.studyInvite({
+                to: email,
+                inviterLabel,
+                purpose: input.purpose,
+                startsAt: input.startsAt,
+                endsAt: input.endsAt,
+                displayTimezone: input.displayTimezone,
+                inviteUrl,
+              }),
+            ),
           );
         }
 
@@ -133,8 +137,8 @@ export class CommitmentsService {
       },
     });
 
-    if (!replayed) {
-      await this.mailOutbox.dispatchAfterCommit();
+    if (!replayed && enqueuedMailIds.length > 0) {
+      await this.mailOutbox.dispatchAfterCommit(enqueuedMailIds);
     }
 
     return body as unknown as CommitmentDetailDto;
@@ -171,6 +175,8 @@ export class CommitmentsService {
         'You cannot invite your own email address',
       );
     }
+
+    const enqueuedMailIds: string[] = [];
 
     const { body, replayed } = await this.idempotency.execute({
       actorId: actor.userId,
@@ -323,17 +329,19 @@ export class CommitmentsService {
         const notifyEndsAt = nextEndsAt.toISOString();
 
         for (const email of newInviteEmails) {
-          await this.mailOutbox.enqueue(
-            tx,
-            this.mailTemplates.studyInvite({
-              to: email,
-              inviterLabel,
-              purpose: nextPurpose,
-              startsAt: notifyStartsAt,
-              endsAt: notifyEndsAt,
-              displayTimezone: nextTimezone,
-              inviteUrl: inviteUrlForMail,
-            }),
+          enqueuedMailIds.push(
+            await this.mailOutbox.enqueue(
+              tx,
+              this.mailTemplates.studyInvite({
+                to: email,
+                inviterLabel,
+                purpose: nextPurpose,
+                startsAt: notifyStartsAt,
+                endsAt: notifyEndsAt,
+                displayTimezone: nextTimezone,
+                inviteUrl: inviteUrlForMail,
+              }),
+            ),
           );
         }
 
@@ -357,16 +365,18 @@ export class CommitmentsService {
           const newlyAdded = new Set(newInviteEmails);
           for (const inv of updatedActive) {
             if (!newlyAdded.has(inv.targetEmail)) {
-              await this.mailOutbox.enqueue(
-                tx,
-                this.mailTemplates.scheduleUpdated({
-                  to: inv.targetEmail,
-                  inviterLabel,
-                  purpose: nextPurpose,
-                  startsAt: notifyStartsAt,
-                  endsAt: notifyEndsAt,
-                  displayTimezone: nextTimezone,
-                }),
+              enqueuedMailIds.push(
+                await this.mailOutbox.enqueue(
+                  tx,
+                  this.mailTemplates.scheduleUpdated({
+                    to: inv.targetEmail,
+                    inviterLabel,
+                    purpose: nextPurpose,
+                    startsAt: notifyStartsAt,
+                    endsAt: notifyEndsAt,
+                    displayTimezone: nextTimezone,
+                  }),
+                ),
               );
             }
           }
@@ -377,8 +387,8 @@ export class CommitmentsService {
       },
     });
 
-    if (!replayed) {
-      await this.mailOutbox.dispatchAfterCommit();
+    if (!replayed && enqueuedMailIds.length > 0) {
+      await this.mailOutbox.dispatchAfterCommit(enqueuedMailIds);
     }
 
     return body as unknown as CommitmentDetailDto;

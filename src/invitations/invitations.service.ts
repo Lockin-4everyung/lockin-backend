@@ -144,7 +144,7 @@ export class InvitationsService {
   }
 
   async resend(actor: AuthUser, id: string, invitationId: string): Promise<ResendInvitationResponseDto> {
-    await this.prisma.$transaction(async (tx) => {
+    const outboxId = await this.prisma.$transaction(async (tx) => {
       await this.prisma.lockCommitment(tx, id);
       const now = new Date();
       const slot = await tx.invitation.findFirst({
@@ -171,9 +171,9 @@ export class InvitationsService {
       }
       const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
       await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });
-      await this.mailOutbox.enqueue(tx, this.mailTemplates.inviteReminder(slot.targetEmail, url));
+      return this.mailOutbox.enqueue(tx, this.mailTemplates.inviteReminder(slot.targetEmail, url));
     });
-    await this.mailOutbox.dispatchAfterCommit();
+    await this.mailOutbox.dispatchAfterCommit([outboxId]);
     return { sent: true };
   }
 }

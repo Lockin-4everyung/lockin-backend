@@ -63,7 +63,7 @@ export class AuthService {
     const code = String(randomInt(100000, 1000000));
     const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
 
-    await this.prisma.$transaction(async (tx) => {
+    const outboxId = await this.prisma.$transaction(async (tx) => {
       await tx.otpChallenge.create({
         data: {
           email,
@@ -72,10 +72,10 @@ export class AuthService {
         },
       });
 
-      await this.mailOutbox.enqueue(tx, this.mailTemplates.otpVerification(email, code));
+      return this.mailOutbox.enqueue(tx, this.mailTemplates.otpVerification(email, code));
     });
 
-    await this.mailOutbox.dispatchAfterCommit();
+    await this.mailOutbox.dispatchAfterCommit([outboxId]);
 
     return {
       message: 'If the email is valid, a verification code has been sent.',
