@@ -1,6 +1,12 @@
 import 'dotenv/config';
 import 'reflect-metadata';
-import { HttpStatus, Logger, ValidationError, ValidationPipe } from '@nestjs/common';
+import {
+  HttpStatus,
+  Logger,
+  ValidationError,
+  ValidationPipe,
+  VersioningType,
+} from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
@@ -45,6 +51,13 @@ async function bootstrap(): Promise<void> {
   app.enableCors({
     origin: appConfig.corsOrigins,
     credentials: true,
+  });
+  app.setGlobalPrefix('api', {
+    exclude: ['health', 'health/live', 'health/ready'],
+  });
+  app.enableVersioning({
+    type: VersioningType.URI,
+    defaultVersion: '1',
   });
   app.useGlobalPipes(
     new ValidationPipe({

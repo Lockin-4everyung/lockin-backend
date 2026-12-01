@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  UseInterceptors,
 } from '@nestjs/common';
 import {
   ApiBearerAuth,
@@ -22,6 +23,7 @@ import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
 import { ApiErrorDto } from '../common/api-error.dto';
 import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
+import { EtagInterceptor } from '../common/interceptors/etag.interceptor';
 import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
 import { CommitmentsService } from './commitments.service';
 import { CommitmentDetailDto, WithdrawResponseDto } from './dto/commitment.dto';
@@ -50,9 +52,11 @@ export class CommitmentsController {
   }
 
   @Get(':id')
+  @UseInterceptors(EtagInterceptor)
   @ApiOperation({ summary: 'Get commitment detail, roster, check-ins, and outcomes (Creator or Accepted)' })
   @ApiParam({ name: 'id', description: 'Commitment UUID' })
   @ApiOkResponse({ type: CommitmentDetailDto })
+  @ApiResponse({ status: 304, description: 'Not Modified when If-None-Match matches current ETag' })
   @ApiResponse({ status: 401, type: ApiErrorDto })
   @ApiResponse({ status: 404, type: ApiErrorDto })
   findOne(

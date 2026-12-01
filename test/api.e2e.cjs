@@ -36,8 +36,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   }
   assert.ok(base, `Server did not start: ${output}`);
 
-  async function request(method, route, { body, status = 200, token, key } = {}) {
-    const response = await fetch(`${base}${route}`, {
+  async function request(method, route, { body, status = 200, token, key, rawPath = false } = {}) {
+    const url = rawPath ? `${base}${route}` : `${base}/api/v1${route}`;
+    const response = await fetch(url, {
       method,
       headers: {
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -95,12 +96,29 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const route = `/commitments/${created.id}`;
   await request('GET', route, { token: outsider, status: 404 });
   assert.equal((await request('GET', route, { token })).inviteUrl, created.inviteUrl);
+
+  // Conditional GET ETag -> 304 Not Modified on unchanged commitment, 200 after update
+  const firstGet = await fetch(`${base}/api/v1${route}`, { headers: { Authorization: `Bearer ${token}` } });
+  assert.equal(firstGet.status, 200);
+  const etag = firstGet.headers.get('etag');
+  assert.ok(etag, 'Expected ETag header on GET commitment');
+  const notModified = await fetch(`${base}/api/v1${route}`, {
+    headers: { Authorization: `Bearer ${token}`, 'If-None-Match': etag },
+  });
+  assert.equal(notModified.status, 304);
+  assert.ok(Number.isFinite(Date.parse(notModified.headers.get('x-server-time'))));
+
   assert.deepEqual((await request('GET', '/schedule', { token: outsider })).items, []);
   assert.deepEqual((await request('GET', '/schedule?q=ALGORITHMS', { token })).items.map(({ id }) => id), [created.id]);
 
   const updated = await request('PATCH', route, { token, body: { version: 1, purpose: 'Graph algorithms' } });
   assert.equal(updated.version, 2);
   assert.equal(updated.purpose, 'Graph algorithms');
+  const afterUpdate = await fetch(`${base}/api/v1${route}`, {
+    headers: { Authorization: `Bearer ${token}`, 'If-None-Match': etag },
+  });
+  assert.equal(afterUpdate.status, 200);
+  assert.notEqual(afterUpdate.headers.get('etag'), etag);
   const stale = await request('PATCH', route, { token, body: { version: 1, purpose: 'Stale change' }, status: 409 });
   assert.equal(stale.code, 'VERSION_CONFLICT');
   assert.equal((await request('GET', route, { token })).purpose, 'Graph algorithms');
@@ -157,7 +175,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const race = await request('POST', '/commitments', { token, body, status: 201 });
   const raceReply = `/invitations/by-token/${race.inviteUrl.split('/').at(-1)}/respond`;
   const [reply, cancelRace] = await Promise.all([
-    fetch(`${base}${raceReply}`, { method: 'POST', headers: { Authorization: `Bearer ${invited}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'accept' }) }),
+    fetch(`${base}/api/v1${raceReply}`, { method: 'POST', headers: { Authorization: `Bearer ${invited}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'accept' }) }),
     request('POST', `/commitments/${race.id}/cancel`, { token }),
   ]);
   assert.equal(cancelRace.effectiveStatus, 'cancelled');
@@ -221,8 +239,8 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const ui = await fetch(`${base}/api/docs`);
   assert.equal(ui.status, 200);
   assert.match(await ui.text(), /swagger-ui/);
-  const spec = await request('GET', '/api/docs-json');
-  assert.ok(spec.paths['/schedule'].get);
-  assert.ok(spec.paths['/me/invitations'].get);
-  assert.ok(spec.paths['/commitments/{id}/cancel'].post);
+  const spec = await request('GET', '/api/docs-json', { rawPath: true });
+  assert.ok(spec.paths['/api/v1/schedule'].get);
+  assert.ok(spec.paths['/api/v1/me/invitations'].get);
+  assert.ok(spec.paths['/api/v1/commitments/{id}/cancel'].post);
 });
