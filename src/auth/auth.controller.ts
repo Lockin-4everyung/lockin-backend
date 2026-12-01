@@ -1,10 +1,10 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ApiErrorDto } from '../common/api-error.dto';
-import { AuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
 import { AuthUser } from './auth.types';
 import { CurrentUser } from './current-user.decorator';
+import { Public } from './public.decorator';
 import {
   AuthTokensDto,
   OtpRequestedDto,
@@ -20,6 +20,7 @@ import {
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
+  @Public()
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Request a 6-digit email OTP verification code' })
@@ -30,28 +31,31 @@ export class AuthController {
     return this.authService.requestOtp(body.email);
   }
 
+  @Public()
   @Post('otp/verify')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify email OTP and obtain JWT access & refresh tokens' })
   @ApiOkResponse({ type: AuthTokensDto })
   @ApiResponse({ status: 400, type: ApiErrorDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 429, type: ApiErrorDto })
   verifyOtp(@Body() body: VerifyOtpDto): Promise<AuthTokensDto> {
     return this.authService.verifyOtp(body.email, body.code, body.displayName);
   }
 
+  @Public()
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Rotate refresh token and obtain a new access token' })
   @ApiOkResponse({ type: AuthTokensDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 429, type: ApiErrorDto })
   refresh(@Body() body: RefreshTokenDto): Promise<AuthTokensDto> {
     return this.authService.refresh(body.refreshToken);
   }
 
   @Post('logout')
   @HttpCode(HttpStatus.OK)
-  @UseGuards(AuthGuard)
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Revoke the current refresh token' })
   @ApiResponse({ status: 401, type: ApiErrorDto })
@@ -65,7 +69,6 @@ export class AuthController {
 
 @ApiTags('Auth')
 @ApiBearerAuth()
-@UseGuards(AuthGuard)
 @Controller('me')
 export class MeController {
   constructor(private readonly authService: AuthService) {}

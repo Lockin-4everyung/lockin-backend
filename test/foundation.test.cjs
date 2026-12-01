@@ -113,8 +113,57 @@ test('GET /health connects to PostgreSQL', { timeout: 30000 }, async (t) => {
 
   const res = await fetch(`${base}/health`);
   assert.equal(res.status, 200);
+  assert.ok(res.headers.get('x-request-id'));
+  assert.ok(Number.isFinite(Date.parse(res.headers.get('x-server-time'))));
+  assert.ok(res.headers.get('x-content-type-options'));
   const body = await res.json();
   assert.equal(body.status, 'ok');
   assert.equal(body.db, 'up');
   assert.ok(Number.isFinite(Date.parse(body.serverNow)));
+});
+
+test('Global error contract, validation error code, and rate limiting', { timeout: 30000 }, async (t) => {
+  const child = spawn(process.execPath, ['dist/main.js'], {
+    cwd: require('node:path').resolve(__dirname, '..'),
+    env: { ...process.env, PORT: '0', NODE_ENV: 'test', NO_COLOR: '1', THROTTLE_LIMIT: '3', THROTTLE_TTL_MS: '60000' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  t.after(async () => {
+    if (child.exitCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+  });
+
+  let base;
+  for (let attempt = 0; attempt < 150; attempt++) {
+    const match = output.match(/Swagger: http:\/\/[^:]+:(\d+)\/api\/docs/);
+    if (match) { base = `http://127.0.0.1:${match[1]}`; break; }
+    if (child.exitCode !== null) assert.fail(`Server exited: ${output}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.ok(base, `Server failed to start: ${output}`);
+
+  // Validation error conforms to ApiErrorDto with VALIDATION_ERROR code and requestId
+  const badRes = await fetch(`${base}/auth/otp/request`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Request-Id': 'req-validation-check' },
+    body: JSON.stringify({ email: 'not-an-email' }),
+  });
+  assert.equal(badRes.status, 400);
+  const badBody = await badRes.json();
+  assert.equal(badBody.code, 'VALIDATION_ERROR');
+  assert.equal(badBody.requestId, 'req-validation-check');
+
+  // Exhaust THROTTLE_LIMIT=3 -> 4th call gets 429 RATE_LIMITED
+  await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  const throttled = await fetch(`${base}/auth/otp/request`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  assert.equal(throttled.status, 429);
+  const throttledBody = await throttled.json();
+  assert.equal(throttledBody.code, 'RATE_LIMITED');
 });

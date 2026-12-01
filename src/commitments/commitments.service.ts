@@ -27,8 +27,6 @@ import { CreateCommitmentDto } from './dto/create-commitment.dto';
 import { ScheduleQueryDto } from './dto/schedule-query.dto';
 import { UpdateCommitmentDto } from './dto/update-commitment.dto';
 
-const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 type CommitmentWithRelations = Commitment & {
   memberships: Array<
     Membership & {
@@ -161,9 +159,6 @@ export class CommitmentsService {
   }
 
   async findOne(actor: AuthUser, id: string): Promise<CommitmentDetailDto> {
-    if (!UUID_REGEX.test(id)) {
-      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-    }
     const tServer = new Date();
     const commitment = await this.prisma.commitment.findUnique({
       where: { id },
@@ -200,9 +195,6 @@ export class CommitmentsService {
     input: UpdateCommitmentDto,
     requestId?: string,
   ): Promise<CommitmentDetailDto> {
-    if (!UUID_REGEX.test(id)) {
-      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-    }
     if (input.inviteeEmails && input.inviteeEmails.includes(actor.email)) {
       throw domainError(
         HttpStatus.BAD_REQUEST,
@@ -421,10 +413,6 @@ export class CommitmentsService {
     id: string,
     requestId?: string,
   ): Promise<CommitmentDetailDto> {
-    if (!UUID_REGEX.test(id)) {
-      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-    }
-
     const { body } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,
@@ -485,10 +473,6 @@ export class CommitmentsService {
     id: string,
     requestId?: string,
   ): Promise<{ commitmentId: string; response: 'declined'; respondedAt: string }> {
-    if (!UUID_REGEX.test(id)) {
-      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-    }
-
     const { body } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,

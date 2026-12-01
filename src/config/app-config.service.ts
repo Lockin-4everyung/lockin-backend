@@ -65,4 +65,20 @@ export class AppConfigService {
   get mailCaptureFile(): string | undefined {
     return this.config.get('mailCaptureFile', { infer: true });
   }
+
+  get corsOrigins(): string[] | true {
+    return this.config.get('corsOrigins', { infer: true });
+  }
+
+  get enableSwagger(): boolean {
+    return this.config.get('enableSwagger', { infer: true });
+  }
+
+  get throttleTtlMs(): number {
+    return this.config.get('throttleTtlMs', { infer: true });
+  }
+
+  get throttleLimit(): number {
+    return this.config.get('throttleLimit', { infer: true });
+  }
 }

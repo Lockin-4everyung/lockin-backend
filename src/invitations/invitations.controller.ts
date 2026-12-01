@@ -1,9 +1,11 @@
-import { Body, Controller, Get, Headers, HttpCode, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiHeader, ApiOkResponse, ApiProperty, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { IsIn, ValidateIf } from 'class-validator';
-import { AuthGuard } from '../auth/auth.guard';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
+import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
+import { ErrorCode } from '../common/error-codes';
+import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
 import { InvitationsService } from './invitations.service';
 
 class RespondDto {
@@ -34,9 +36,10 @@ class PendingInvitationsDto {
   @ApiProperty({ type: [PendingInvitationDto] }) items!: PendingInvitationDto[];
 }
 
+const inviteUuidPipe = new ParseUuidOrNotFoundPipe(ErrorCode.InviteUnavailable, 'Invitation unavailable');
+
 @ApiTags('Invitations')
 @ApiBearerAuth()
-@UseGuards(AuthGuard)
 @Controller()
 export class InvitationsController {
   constructor(private readonly invitations: InvitationsService) {}
@@ -56,14 +59,22 @@ export class InvitationsController {
   @Post('invitations/by-token/:token/respond')
   @HttpCode(200)
   @ApiHeader({ name: 'Idempotency-Key', required: false })
-  respond(@CurrentUser() actor: AuthUser, @Param('token') token: string,
-    @Body() body: RespondDto, @Headers('idempotency-key') key?: string) {
+  respond(
+    @CurrentUser() actor: AuthUser,
+    @Param('token') token: string,
+    @Body() body: RespondDto,
+    @IdempotencyKey() key?: string,
+  ) {
     return this.invitations.respond(actor, token, body.action, key);
   }
 
   @Post('commitments/:id/invitations/:invitationId/resend')
   @HttpCode(200)
-  resend(@CurrentUser() actor: AuthUser, @Param('id') id: string, @Param('invitationId') invitationId: string) {
+  resend(
+    @CurrentUser() actor: AuthUser,
+    @Param('id', inviteUuidPipe) id: string,
+    @Param('invitationId', inviteUuidPipe) invitationId: string,
+  ) {
     return this.invitations.resend(actor, id, invitationId);
   }
 }
