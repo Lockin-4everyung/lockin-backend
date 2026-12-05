@@ -38,6 +38,6 @@ import { SmtpMailTransport } from './transports/smtp-mail.transport';
     MailOutboxService,
     MailTemplateService,
   ],
-  exports: [MailService, MailOutboxService, MailTemplateService],
+  exports: [MailOutboxService, MailTemplateService],
 })
 export class MailModule {}

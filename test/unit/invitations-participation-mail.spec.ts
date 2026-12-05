@@ -16,6 +16,12 @@ import { MailService } from '../../src/mail/mail.service';
 import { CompositeMailTransport } from '../../src/mail/transports/composite-mail.transport';
 import { DevLogMailTransport } from '../../src/mail/transports/dev-log-mail.transport';
 import { FileCaptureMailTransport } from '../../src/mail/transports/file-capture-mail.transport';
+import {
+  SMTP_CONNECTION_TIMEOUT_MS,
+  SMTP_GREETING_TIMEOUT_MS,
+  SMTP_SOCKET_TIMEOUT_MS,
+  SmtpMailTransport,
+} from '../../src/mail/transports/smtp-mail.transport';
 import { ParticipationService } from '../../src/participation/participation.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 
@@ -390,23 +396,63 @@ describe('MailService, MailTemplateService, MailOutboxService & Transports', () 
       }),
     );
 
-    // Lifecycle init/destroy in non-test mode
+    // Lifecycle init/destroy awaits in-flight flush
+    let releaseSend!: () => void;
+    const pendingSend = new Promise<void>((resolve) => {
+      releaseSend = resolve;
+    });
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([
+      { id: 'ob-4', to: 'a@b.com', subject: 'Hi', text: 'Body', html: null, attempts: 0 },
+    ]);
+    (mailService.send as jest.Mock).mockReturnValueOnce(pendingSend);
+
     const nonTestOutbox = new MailOutboxService(prisma, mailService, { isTest: false } as AppConfigService);
     nonTestOutbox.onModuleInit();
-    nonTestOutbox.onModuleDestroy();
+    const flushPromise = nonTestOutbox.flushPending();
+    let destroyResolved = false;
+    const destroyPromise = nonTestOutbox.onModuleDestroy().then(() => {
+      destroyResolved = true;
+    });
+
+    await Promise.resolve();
+    expect(destroyResolved).toBe(false);
+    releaseSend();
+    await flushPromise;
+    await destroyPromise;
+    expect(destroyResolved).toBe(true);
   });
 
-  it('delivers via Composite, DevLog, and FileCapture mail transports', async () => {
+  it('delivers via Composite, DevLog, FileCapture (nested dir), and SmtpMailTransport with timeouts & close', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'lockin-mail-test-'));
     try {
-      const file = path.join(dir, 'out.jsonl');
+      const file = path.join(dir, 'nested', 'dir', 'out.jsonl');
       const fileTransport = new FileCaptureMailTransport(file);
       const devTransport = new DevLogMailTransport(false);
-      const composite = new CompositeMailTransport([fileTransport, devTransport]);
+      const closeSpy = jest.fn();
+      const composite = new CompositeMailTransport([
+        fileTransport,
+        devTransport,
+        { send: async () => undefined, close: closeSpy },
+      ]);
 
       await composite.send({ to: 'a@b.com', subject: 'Code', text: '123456' });
       const raw = await readFile(file, 'utf8');
       expect(JSON.parse(raw.trim())).toMatchObject({ to: 'a@b.com', subject: 'Code', text: '123456' });
+
+      await composite.close();
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+
+      const smtp = new SmtpMailTransport('LockIn <no-reply@lockin.local>', {
+        host: '127.0.0.1',
+        port: 587,
+        user: 'u',
+        pass: 'p',
+      });
+      const options = (smtp as unknown as { transporter: { options: Record<string, unknown> } }).transporter.options;
+      expect(options.connectionTimeout).toBe(SMTP_CONNECTION_TIMEOUT_MS);
+      expect(options.greetingTimeout).toBe(SMTP_GREETING_TIMEOUT_MS);
+      expect(options.socketTimeout).toBe(SMTP_SOCKET_TIMEOUT_MS);
+      smtp.close();
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

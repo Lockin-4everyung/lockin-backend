@@ -6,8 +6,9 @@ import { MailService, OutgoingMail } from './mail.service';
 
 const MAX_OUTBOX_ATTEMPTS = 5;
 const POLL_INTERVAL_MS = 5_000;
-const CLAIM_LEASE_MS = 60_000;
-const BATCH_SIZE = 20;
+// Lease (120s) safely exceeds worst-case sequential batch send time (5 * 15s SMTP socket timeout).
+const CLAIM_LEASE_MS = 120_000;
+const BATCH_SIZE = 5;
 const BACKOFF_MS = [5_000, 20_000, 60_000, 300_000];
 
 interface ClaimedOutboxRow {
@@ -23,7 +24,7 @@ interface ClaimedOutboxRow {
 export class MailOutboxService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(MailOutboxService.name);
   private timer: NodeJS.Timeout | null = null;
-  private draining = false;
+  private inFlightFlush: Promise<number> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -40,10 +41,13 @@ export class MailOutboxService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  onModuleDestroy(): void {
+  async onModuleDestroy(): Promise<void> {
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
+    }
+    if (this.inFlightFlush) {
+      await this.inFlightFlush;
     }
   }
 
@@ -176,22 +180,27 @@ export class MailOutboxService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async flushPending(): Promise<number> {
-    if (this.draining) {
-      return 0;
+  flushPending(): Promise<number> {
+    if (this.inFlightFlush) {
+      return Promise.resolve(0);
     }
-    this.draining = true;
-    try {
-      const claimed = await this.claimRows();
-      return await this.deliverClaimed(claimed);
-    } catch (error) {
-      this.logger.error(
-        'Failed to drain mail_outbox',
-        error instanceof Error ? error.stack : String(error),
-      );
-      return 0;
-    } finally {
-      this.draining = false;
-    }
+
+    const work = (async () => {
+      try {
+        const claimed = await this.claimRows();
+        return await this.deliverClaimed(claimed);
+      } catch (error) {
+        this.logger.error(
+          'Failed to drain mail_outbox',
+          error instanceof Error ? error.stack : String(error),
+        );
+        return 0;
+      } finally {
+        this.inFlightFlush = null;
+      }
+    })();
+
+    this.inFlightFlush = work;
+    return work;
   }
 }

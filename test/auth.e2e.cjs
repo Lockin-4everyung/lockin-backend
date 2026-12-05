@@ -36,7 +36,7 @@ test('Email OTP auth, JWT guard, profile, refresh rotation, and logout', { timeo
 
   let base;
   for (let attempt = 0; attempt < 150; attempt++) {
-    const match = output.match(/Swagger: http:\/\/[^:]+:(\d+)\/api\/docs/);
+    const match = output.match(/(?:Swagger|Listening on):? http:\/\/[^:]+:(\d+)/);
     if (match) { base = `http://127.0.0.1:${match[1]}`; break; }
     if (child.exitCode !== null) assert.fail(`Server exited: ${output}`);
     await new Promise((resolve) => setTimeout(resolve, 100));

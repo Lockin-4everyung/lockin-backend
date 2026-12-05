@@ -104,7 +104,7 @@ test('GET /health connects to PostgreSQL', { timeout: 30000 }, async (t) => {
 
   let base;
   for (let attempt = 0; attempt < 150; attempt++) {
-    const match = output.match(/Swagger: http:\/\/[^:]+:(\d+)\/api\/docs/);
+    const match = output.match(/(?:Swagger|Listening on):? http:\/\/[^:]+:(\d+)/);
     if (match) { base = `http://127.0.0.1:${match[1]}`; break; }
     if (child.exitCode !== null) assert.fail(`Server exited: ${output}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -149,7 +149,7 @@ test('Global error contract, validation error code, and rate limiting', { timeou
 
   let base;
   for (let attempt = 0; attempt < 150; attempt++) {
-    const match = output.match(/Swagger: http:\/\/[^:]+:(\d+)\/api\/docs/);
+    const match = output.match(/(?:Swagger|Listening on):? http:\/\/[^:]+:(\d+)/);
     if (match) { base = `http://127.0.0.1:${match[1]}`; break; }
     if (child.exitCode !== null) assert.fail(`Server exited: ${output}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
