@@ -11,12 +11,6 @@ import { ScheduleQueryService } from './schedule-query.service';
 @Module({
   imports: [CommonModule, MailModule],
   controllers: [CommitmentsController, ScheduleController],
-  providers: [
-    CommitmentsRepository,
-    CommitmentsMapper,
-    CommitmentsService,
-    ScheduleQueryService,
-  ],
-  exports: [CommitmentsService, ScheduleQueryService],
+  providers: [CommitmentsRepository, CommitmentsMapper, CommitmentsService, ScheduleQueryService],
 })
 export class CommitmentsModule {}

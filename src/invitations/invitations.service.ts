@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuthUser } from '../auth/auth.types';
+import { lockCommitment } from '../common/commitment-lock';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { TokenCryptoService } from '../common/token-crypto.service';
@@ -14,7 +15,8 @@ import {
   RespondInvitationResponseDto,
 } from './dto/invitation.dto';
 
-const unavailable = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
+const unavailable = () =>
+  domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
 const cooldownMs = 60_000;
 
 @Injectable()
@@ -74,7 +76,11 @@ export class InvitationsService {
         revokedAt: null,
         expiresAt: { gt: now },
         membership: { response: 'pending' },
-        commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink: { tokenHash: hash, revokedAt: null } },
+        commitment: {
+          cancelledAt: null,
+          startsAt: { gt: now },
+          inviteLink: { tokenHash: hash, revokedAt: null },
+        },
       },
       include: { commitment: { include: { creator: { select: { displayName: true } } } } },
     });
@@ -83,7 +89,12 @@ export class InvitationsService {
   }
 
   async preview(actor: AuthUser, token: string): Promise<InvitationPreviewDto> {
-    const { commitment: c } = await this.lookup(this.prisma, this.tokenCrypto.sha256Hex(token), actor.email, new Date());
+    const { commitment: c } = await this.lookup(
+      this.prisma,
+      this.tokenCrypto.sha256Hex(token),
+      actor.email,
+      new Date(),
+    );
     return {
       inviterName: c.creator.displayName ?? 'LockIn member',
       purpose: c.purpose,
@@ -129,7 +140,7 @@ export class InvitationsService {
       handler: async (tx) => {
         const link = await tx.inviteLink.findUnique({ where: { tokenHash: hash } });
         if (!link) throw unavailable();
-        await this.prisma.lockCommitment(tx, link.commitmentId);
+        await lockCommitment(tx, link.commitmentId);
         const now = new Date();
         const slot = await this.lookup(tx, hash, actor.email, now);
         const response = action === 'accept' ? 'accepted' : 'declined';
@@ -143,9 +154,13 @@ export class InvitationsService {
     return body as RespondInvitationResponseDto;
   }
 
-  async resend(actor: AuthUser, id: string, invitationId: string): Promise<ResendInvitationResponseDto> {
+  async resend(
+    actor: AuthUser,
+    id: string,
+    invitationId: string,
+  ): Promise<ResendInvitationResponseDto> {
     const outboxId = await this.prisma.$transaction(async (tx) => {
-      await this.prisma.lockCommitment(tx, id);
+      await lockCommitment(tx, id);
       const now = new Date();
       const slot = await tx.invitation.findFirst({
         where: {
@@ -167,7 +182,11 @@ export class InvitationsService {
       if (!slot || !encrypted) throw unavailable();
       const last = slot.lastResentAt ?? slot.emailSentAt;
       if (last && now.getTime() - last.getTime() < cooldownMs) {
-        throw domainError(HttpStatus.CONFLICT, ErrorCode.CooldownActive, 'Please wait before resending');
+        throw domainError(
+          HttpStatus.CONFLICT,
+          ErrorCode.CooldownActive,
+          'Please wait before resending',
+        );
       }
       const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
       await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });

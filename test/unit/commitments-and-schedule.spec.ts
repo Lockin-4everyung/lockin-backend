@@ -1,4 +1,6 @@
 import { HttpStatus } from '@nestjs/common';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
 import { AuthUser } from '../../src/auth/auth.types';
 import { CommitmentsMapper } from '../../src/commitments/commitments.mapper';
 import {
@@ -7,6 +9,8 @@ import {
   ScheduleRow,
 } from '../../src/commitments/commitments.repository';
 import { CommitmentsService } from '../../src/commitments/commitments.service';
+import { CreateCommitmentDto } from '../../src/commitments/dto/create-commitment.dto';
+import { UpdateCommitmentDto } from '../../src/commitments/dto/update-commitment.dto';
 import { ScheduleQueryService } from '../../src/commitments/schedule-query.service';
 import { IdempotencyService } from '../../src/common/idempotency.service';
 import { TokenCryptoService } from '../../src/common/token-crypto.service';
@@ -238,12 +242,31 @@ describe('CommitmentsService', () => {
   const creator: AuthUser = { userId: 'creator-id', email: 'creator@hcmut.edu.vn' };
   const invitee: AuthUser = { userId: 'invitee-id', email: 'friend@hcmut.edu.vn' };
 
-  function makeHarness(tx: Record<string, unknown>, existingCommitment?: CommitmentWithRelations) {
-    const prisma = {
-      lockCommitment: jest.fn().mockResolvedValue(undefined),
-    } as unknown as PrismaService;
+  function makeHarness(
+    tx: Record<string, unknown>,
+    existingCommitment?: CommitmentWithRelations,
+    repoOverrides: Record<string, unknown> = {},
+  ) {
+    const defaultCommitment = existingCommitment ?? buildCommitment();
     const repository = {
-      findDetailById: jest.fn().mockResolvedValue(existingCommitment ?? buildCommitment()),
+      lockForUpdate: jest.fn().mockResolvedValue(undefined),
+      findById: jest.fn().mockResolvedValue(defaultCommitment),
+      findDetailById: jest.fn().mockResolvedValue(defaultCommitment),
+      findDetailForActor: jest.fn().mockResolvedValue(defaultCommitment),
+      findCreatorLabel: jest.fn().mockResolvedValue('Minh'),
+      createWithCreatorAndLink: jest
+        .fn()
+        .mockResolvedValue({ id: '00000000-0000-4000-8000-000000000001' }),
+      createInviteeSlot: jest.fn().mockResolvedValue(undefined),
+      revokeInviteeSlot: jest.fn().mockResolvedValue(undefined),
+      rotateInviteLink: jest.fn().mockResolvedValue(undefined),
+      updateDetails: jest.fn().mockResolvedValue(undefined),
+      syncPendingInvitationExpiry: jest.fn().mockResolvedValue(undefined),
+      findActiveInvitations: jest.fn().mockResolvedValue([{ targetEmail: 'friend@hcmut.edu.vn' }]),
+      markCancelled: jest.fn().mockResolvedValue(undefined),
+      findInviteeMembership: jest.fn().mockResolvedValue(null),
+      declineMembership: jest.fn().mockResolvedValue(undefined),
+      ...repoOverrides,
     } as unknown as CommitmentsRepository;
     const mapper = new CommitmentsMapper(tokenCrypto);
     const idempotency = {
@@ -260,7 +283,6 @@ describe('CommitmentsService', () => {
     const mailTemplates = new MailTemplateService();
 
     const service = new CommitmentsService(
-      prisma,
       repository,
       mapper,
       idempotency,
@@ -268,19 +290,41 @@ describe('CommitmentsService', () => {
       mailTemplates,
       tokenCrypto,
     );
-    return { service, prisma, repository, idempotency, mailOutbox };
+    return { service, repository, idempotency, mailOutbox };
   }
+
+  it('rejects null on non-nullable optional DTO fields while allowing color: null on update', async () => {
+    const createWithNullColor = plainToInstance(CreateCommitmentDto, {
+      purpose: 'OS',
+      startsAt: '2026-12-01T19:00:00Z',
+      endsAt: '2026-12-01T20:00:00Z',
+      displayTimezone: 'Asia/Ho_Chi_Minh',
+      color: null,
+      inviteeEmails: ['friend@hcmut.edu.vn'],
+    });
+    const createErrors = await validate(createWithNullColor);
+    expect(createErrors.some((e) => e.property === 'color')).toBe(true);
+
+    const updateNullPurpose = plainToInstance(UpdateCommitmentDto, {
+      version: 1,
+      purpose: null,
+      inviteeEmails: null,
+    });
+    const updateErrors = await validate(updateNullPurpose);
+    expect(updateErrors.some((e) => e.property === 'purpose')).toBe(true);
+    expect(updateErrors.some((e) => e.property === 'inviteeEmails')).toBe(true);
+
+    const updateClearColor = plainToInstance(UpdateCommitmentDto, {
+      version: 1,
+      color: null,
+    });
+    expect(await validate(updateClearColor)).toHaveLength(0);
+  });
 
   it('validates create inputs, creates commitment & dispatches invites', async () => {
     const startsAt = new Date(Date.now() + 3_600_000).toISOString();
     const endsAt = new Date(Date.now() + 7_200_000).toISOString();
-    const tx = {
-      user: { findUnique: jest.fn().mockResolvedValue({ displayName: 'Minh' }) },
-      commitment: { create: jest.fn().mockResolvedValue({ id: '00000000-0000-4000-8000-000000000001' }) },
-      membership: { create: jest.fn().mockResolvedValue({ id: 'mem-1' }) },
-      invitation: { create: jest.fn().mockResolvedValue({ id: 'inv-1' }) },
-    };
-    const { service, mailOutbox } = makeHarness(tx);
+    const { service, repository, mailOutbox } = makeHarness({});
 
     // Self-invite rejected
     await expect(
@@ -324,44 +368,28 @@ describe('CommitmentsService', () => {
       inviteeEmails: ['friend@hcmut.edu.vn'],
     });
     expect(detail.purpose).toBe('Study OS');
+    expect(repository.createWithCreatorAndLink).toHaveBeenCalledTimes(1);
+    expect(repository.createInviteeSlot).toHaveBeenCalledTimes(1);
     expect(mailOutbox.enqueue).toHaveBeenCalledTimes(1);
     expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledWith(['mail-1']);
   });
 
-  it('enforces findOne visibility rules', async () => {
+  it('enforces findOne visibility via query-scoped repository lookup', async () => {
     const existing = buildCommitment();
     const { service, repository } = makeHarness({}, existing);
 
     expect((await service.findOne(creator, existing.id)).myRole).toBe('creator');
     expect((await service.findOne(invitee, existing.id)).myRole).toBe('invitee');
+
+    (repository.findDetailForActor as jest.Mock).mockResolvedValueOnce(null);
     await expect(
       service.findOne({ userId: 'stranger', email: 's@hcmut.edu.vn' }, existing.id),
     ).rejects.toMatchObject({ status: HttpStatus.NOT_FOUND });
-
-    (repository.findDetailById as jest.Mock).mockResolvedValueOnce(null);
-    await expect(service.findOne(creator, existing.id)).rejects.toMatchObject({
-      status: HttpStatus.NOT_FOUND,
-    });
   });
 
   it('handles update guards, rescheduling, and invitee additions/revocations', async () => {
     const existing = buildCommitment();
-    const tx = {
-      user: { findUnique: jest.fn().mockResolvedValue({ displayName: 'Minh' }) },
-      commitment: { update: jest.fn().mockResolvedValue({}) },
-      inviteLink: { update: jest.fn().mockResolvedValue({}) },
-      membership: {
-        create: jest.fn().mockResolvedValue({ id: 'mem-new' }),
-        update: jest.fn().mockResolvedValue({}),
-      },
-      invitation: {
-        create: jest.fn().mockResolvedValue({ id: 'inv-new' }),
-        update: jest.fn().mockResolvedValue({}),
-        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-        findMany: jest.fn().mockResolvedValue([{ targetEmail: 'friend@hcmut.edu.vn' }]),
-      },
-    };
-    const { service, repository, mailOutbox } = makeHarness(tx, existing);
+    const { service, repository, mailOutbox } = makeHarness({}, existing);
 
     // Non-creator forbidden
     await expect(service.update(invitee, existing.id, { version: 1, purpose: 'Nope' })).rejects.toMatchObject({
@@ -397,21 +425,16 @@ describe('CommitmentsService', () => {
       endsAt: nextEnd,
       inviteeEmails: ['newfriend@hcmut.edu.vn'],
     });
-    expect(tx.invitation.update).toHaveBeenCalledTimes(1); // revoked friend@hcmut.edu.vn
-    expect(tx.invitation.create).toHaveBeenCalledTimes(1); // added newfriend@hcmut.edu.vn
-    expect(tx.invitation.updateMany).toHaveBeenCalledTimes(1); // updated pending expiresAt
+    expect(repository.revokeInviteeSlot).toHaveBeenCalledTimes(1);
+    expect(repository.createInviteeSlot).toHaveBeenCalledTimes(1);
+    expect(repository.syncPendingInvitationExpiry).toHaveBeenCalledTimes(1);
     expect(mailOutbox.enqueue).toHaveBeenCalledTimes(2); // 1 new invite + 1 scheduleUpdated
     expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledTimes(1);
   });
 
   it('cancels commitment and enforces cancel guards', async () => {
     const existing = buildCommitment();
-    const tx = {
-      commitment: { update: jest.fn().mockResolvedValue({}) },
-      inviteLink: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-      invitation: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-    };
-    const { service, repository } = makeHarness(tx, existing);
+    const { service, repository } = makeHarness({}, existing);
 
     await expect(service.cancel(invitee, existing.id)).rejects.toMatchObject({ status: HttpStatus.FORBIDDEN });
 
@@ -419,25 +442,19 @@ describe('CommitmentsService', () => {
     await expect(service.cancel(creator, existing.id)).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
 
     await service.cancel(creator, existing.id);
-    expect(tx.commitment.update).toHaveBeenCalledTimes(1);
-    expect(tx.inviteLink.updateMany).toHaveBeenCalledTimes(1);
-    expect(tx.invitation.updateMany).toHaveBeenCalledTimes(1);
+    expect(repository.markCancelled).toHaveBeenCalledTimes(1);
   });
 
   it('allows accepted invitee to withdraw after schedule change and rejects invalid states', async () => {
     const futureStart = new Date(Date.now() + 3_600_000);
-    const tx = {
-      commitment: { findUnique: jest.fn() },
-      membership: { findFirst: jest.fn(), update: jest.fn().mockResolvedValue({}) },
-    };
-    const { service } = makeHarness(tx);
+    const { service, repository } = makeHarness({});
 
     // Not found
-    tx.commitment.findUnique.mockResolvedValueOnce(null);
+    (repository.findById as jest.Mock).mockResolvedValueOnce(null);
     await expect(service.withdrawAfterChange(invitee, 'c1')).rejects.toMatchObject({ status: 404 });
 
     // No schedule change
-    tx.commitment.findUnique.mockResolvedValueOnce({
+    (repository.findById as jest.Mock).mockResolvedValueOnce({
       id: 'c1',
       cancelledAt: null,
       scheduleChangedAt: null,
@@ -446,7 +463,7 @@ describe('CommitmentsService', () => {
     await expect(service.withdrawAfterChange(invitee, 'c1')).rejects.toMatchObject({ status: 409 });
 
     // Already started
-    tx.commitment.findUnique.mockResolvedValueOnce({
+    (repository.findById as jest.Mock).mockResolvedValueOnce({
       id: 'c1',
       cancelledAt: null,
       scheduleChangedAt: new Date(),
@@ -455,26 +472,96 @@ describe('CommitmentsService', () => {
     await expect(service.withdrawAfterChange(invitee, 'c1')).rejects.toMatchObject({ status: 409 });
 
     // Not an accepted invitee
-    tx.commitment.findUnique.mockResolvedValueOnce({
+    (repository.findById as jest.Mock).mockResolvedValueOnce({
       id: 'c1',
       cancelledAt: null,
       scheduleChangedAt: new Date(),
       startsAt: futureStart,
     });
-    tx.membership.findFirst.mockResolvedValueOnce(null);
+    (repository.findInviteeMembership as jest.Mock).mockResolvedValueOnce(null);
     await expect(service.withdrawAfterChange(invitee, 'c1')).rejects.toMatchObject({ status: 403 });
 
     // Valid withdrawal
-    tx.commitment.findUnique.mockResolvedValueOnce({
+    (repository.findById as jest.Mock).mockResolvedValueOnce({
       id: 'c1',
       cancelledAt: null,
       scheduleChangedAt: new Date(),
       startsAt: futureStart,
     });
-    tx.membership.findFirst.mockResolvedValueOnce({ id: 'm2' });
+    (repository.findInviteeMembership as jest.Mock).mockResolvedValueOnce({ id: 'm2' });
     const res = await service.withdrawAfterChange(invitee, 'c1');
     expect(res.response).toBe('declined');
-    expect(tx.membership.update).toHaveBeenCalledTimes(1);
+    expect(repository.declineMembership).toHaveBeenCalledWith({}, 'm2', expect.any(Date));
+  });
+
+  it('delegates all CommitmentsRepository queries cleanly', async () => {
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      user: { findUnique: jest.fn().mockResolvedValue({ displayName: 'Minh' }) },
+      commitment: {
+        findUnique: jest.fn().mockResolvedValue(null),
+        findFirst: jest.fn().mockResolvedValue(null),
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({ id: 'c1' }),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      membership: {
+        create: jest.fn().mockResolvedValue({ id: 'm1' }),
+        update: jest.fn().mockResolvedValue({}),
+        findFirst: jest.fn().mockResolvedValue(null),
+      },
+      invitation: {
+        create: jest.fn().mockResolvedValue({ id: 'i1' }),
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+        findMany: jest.fn().mockResolvedValue([]),
+      },
+      inviteLink: {
+        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    } as unknown as PrismaService;
+    const repo = new CommitmentsRepository(prisma);
+    const now = new Date();
+
+    await repo.lockForUpdate(prisma, 'c1');
+    await repo.findById('c1');
+    await repo.findDetailById('c1');
+    await repo.findDetailForActor('c1', 'u1');
+    expect(await repo.findCreatorLabel(prisma, 'u1', 'fallback@hcmut.edu.vn')).toBe('Minh');
+    await repo.createWithCreatorAndLink(prisma, {
+      creatorId: 'u1',
+      purpose: 'OS',
+      startsAt: now,
+      endsAt: now,
+      displayTimezone: 'Asia/Ho_Chi_Minh',
+      color: null,
+      tokenHash: 'h',
+      encryptedToken: 'e',
+      respondedAt: now,
+    });
+    await repo.createInviteeSlot(prisma, {
+      commitmentId: 'c1',
+      targetEmail: 'a@b.com',
+      emailSentAt: now,
+      expiresAt: now,
+    });
+    await repo.revokeInviteeSlot(prisma, { invitationId: 'i1', membershipId: 'm1', now });
+    await repo.rotateInviteLink(prisma, 'c1', 'h2', 'e2');
+    await repo.updateDetails(prisma, 'c1', {
+      purpose: 'OS2',
+      startsAt: now,
+      endsAt: now,
+      displayTimezone: 'Asia/Ho_Chi_Minh',
+      color: null,
+      scheduleChangedAt: null,
+    });
+    await repo.syncPendingInvitationExpiry(prisma, 'c1', now);
+    await repo.findActiveInvitations(prisma, 'c1');
+    await repo.markCancelled(prisma, 'c1', now);
+    await repo.findInviteeMembership(prisma, 'c1', 'u2', 'accepted');
+    await repo.declineMembership(prisma, 'm1', now);
+    await repo.findSchedulePage({ actorUserId: 'u1', where: {}, direction: 'asc', take: 10 });
   });
 });
 

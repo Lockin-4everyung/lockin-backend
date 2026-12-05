@@ -34,6 +34,7 @@ describe('InvitationsService', () => {
     const encryptedToken = tokenCrypto.encryptInviteToken(rawToken);
 
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       inviteLink: { findUnique: jest.fn() },
       invitation: { findFirst: jest.fn(), update: jest.fn().mockResolvedValue({}) },
       membership: { update: jest.fn().mockResolvedValue({}) },
@@ -142,6 +143,7 @@ describe('ParticipationService', () => {
 
   it('handles check-in window validation, idempotency, and cancelled/missing guards', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       membership: { findFirst: jest.fn() },
       checkIn: { create: jest.fn() },
     };
@@ -204,6 +206,7 @@ describe('ParticipationService', () => {
 
   it('enforces outcome reporting rules (check-in required, left_early vs completed, conflict)', async () => {
     const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
       membership: { findFirst: jest.fn() },
       outcome: { create: jest.fn() },
     };
