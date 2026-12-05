@@ -1,4 +1,5 @@
 import { HttpException, HttpStatus } from '@nestjs/common';
+import { STATUS_CODES } from 'node:http';
 
 export enum ErrorCode {
   AuthRequired = 'AUTH_REQUIRED',
@@ -14,7 +15,12 @@ export enum ErrorCode {
   RequestConflict = 'REQUEST_CONFLICT',
   ValidationError = 'VALIDATION_ERROR',
   CooldownActive = 'COOLDOWN_ACTIVE',
+  ServiceUnavailable = 'SERVICE_UNAVAILABLE',
   InternalError = 'INTERNAL_ERROR',
+}
+
+export function httpReasonPhrase(status: number): string {
+  return STATUS_CODES[status] ?? 'Error';
 }
 
 export function domainError(
@@ -27,7 +33,7 @@ export function domainError(
       statusCode: status,
       code,
       message,
-      error: HttpStatus[status] ?? 'Error',
+      error: httpReasonPhrase(status),
     },
     status,
   );

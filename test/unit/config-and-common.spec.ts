@@ -1,14 +1,23 @@
-import { ArgumentsHost, CallHandler, ExecutionContext, HttpException, HttpStatus } from '@nestjs/common';
+import {
+  ArgumentsHost,
+  CallHandler,
+  ExecutionContext,
+  HttpException,
+  HttpStatus,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
-import { lastValueFrom, of } from 'rxjs';
-import { domainError, ErrorCode } from '../../src/common/error-codes';
+import { lastValueFrom, of, throwError } from 'rxjs';
+import { domainError, ErrorCode, httpReasonPhrase } from '../../src/common/error-codes';
 import { AllExceptionsFilter } from '../../src/common/filters/all-exceptions.filter';
 import { hashCommandPayload, IdempotencyService } from '../../src/common/idempotency.service';
 import { computeWeakEtag, EtagInterceptor } from '../../src/common/interceptors/etag.interceptor';
 import { RequestContextInterceptor } from '../../src/common/interceptors/request-context.interceptor';
 import { ParseUuidOrNotFoundPipe } from '../../src/common/pipes/parse-uuid-or-not-found.pipe';
+import { redactSensitiveUrl } from '../../src/common/redact-url';
 import {
   classifyCheckInTime,
   computeEffectiveStatus,
@@ -303,14 +312,32 @@ describe('AllExceptionsFilter, Interceptors, Pipe & Validator', () => {
     filter.catch(domainError(HttpStatus.CONFLICT, ErrorCode.VersionConflict, 'Stale version'), h2.host);
     expect(h2.status).toHaveBeenCalledWith(409);
     expect(h2.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: ErrorCode.VersionConflict, message: 'Stale version' }),
+      expect.objectContaining({
+        code: ErrorCode.VersionConflict,
+        message: 'Stale version',
+        error: 'Conflict',
+      }),
     );
 
     const h3 = createHost();
     filter.catch(new HttpException('Bad input', HttpStatus.BAD_REQUEST), h3.host);
     expect(h3.status).toHaveBeenCalledWith(400);
     expect(h3.json).toHaveBeenCalledWith(
-      expect.objectContaining({ code: ErrorCode.ValidationError, message: 'Bad input' }),
+      expect.objectContaining({
+        code: ErrorCode.ValidationError,
+        message: 'Bad input',
+        error: 'Bad Request',
+      }),
+    );
+
+    const h3b = createHost();
+    filter.catch(new ServiceUnavailableException('DB down'), h3b.host);
+    expect(h3b.status).toHaveBeenCalledWith(503);
+    expect(h3b.json).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: ErrorCode.ServiceUnavailable,
+        error: 'Service Unavailable',
+      }),
     );
 
     const h4 = createHost();
@@ -327,12 +354,26 @@ describe('AllExceptionsFilter, Interceptors, Pipe & Validator', () => {
     );
     expect(h5.status).toHaveBeenCalledWith(404);
 
-    const h6 = createHost({ requestId: 'rid-6' });
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+    const h6 = createHost({
+      requestId: 'rid-6',
+      url: '/api/v1/invitations/by-token/super-secret-token/respond',
+    });
     filter.catch(new Error('unexpected crash'), h6.host);
     expect(h6.status).toHaveBeenCalledWith(500);
     expect(h6.json).toHaveBeenCalledWith(
       expect.objectContaining({ code: ErrorCode.InternalError, requestId: 'rid-6' }),
     );
+    expect(errorSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/invitations/by-token/[REDACTED]/respond'),
+      expect.any(String),
+    );
+    expect(errorSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining('super-secret-token'),
+      expect.anything(),
+    );
+    errorSpy.mockRestore();
+    expect(httpReasonPhrase(999)).toBe('Error');
   });
 
   it('handles ETag generation and 304 Not Modified in EtagInterceptor', async () => {
@@ -368,13 +409,63 @@ describe('AllExceptionsFilter, Interceptors, Pipe & Validator', () => {
     expect(post.setHeader).not.toHaveBeenCalled();
   });
 
-  it('logs HTTP requests via RequestContextInterceptor only outside test env', async () => {
+  it('logs HTTP requests and errors via RequestContextInterceptor with token redaction', async () => {
+    expect(redactSensitiveUrl('/api/v1/invitations/by-token/abc123/respond')).toBe(
+      '/api/v1/invitations/by-token/[REDACTED]/respond',
+    );
+    expect(redactSensitiveUrl('/api/v1/invitations/by-token/abc123?x=1')).toBe(
+      '/api/v1/invitations/by-token/[REDACTED]?x=1',
+    );
+
+    const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
+    const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+    const errorSpy = jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+
     const interceptor = new RequestContextInterceptor({ isTest: false } as AppConfigService);
-    const { host } = createHost({ requestId: 'req-log' });
+    const okHost = createHost({
+      requestId: 'req-log',
+      originalUrl: '/api/v1/invitations/by-token/secret-tok',
+    });
     const result = await lastValueFrom(
-      interceptor.intercept(host as unknown as ExecutionContext, { handle: () => of({ ok: true }) } as CallHandler),
+      interceptor.intercept(
+        okHost.host as unknown as ExecutionContext,
+        { handle: () => of({ ok: true }) } as CallHandler,
+      ),
     );
     expect(result).toEqual({ ok: true });
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/invitations/by-token/[REDACTED]'),
+    );
+
+    const errHost = createHost({
+      requestId: 'req-404',
+      originalUrl: '/api/v1/invitations/by-token/secret-tok/respond',
+    });
+    await expect(
+      lastValueFrom(
+        interceptor.intercept(
+          errHost.host as unknown as ExecutionContext,
+          { handle: () => throwError(() => new HttpException('nope', HttpStatus.NOT_FOUND)) } as CallHandler,
+        ),
+      ),
+    ).rejects.toBeInstanceOf(HttpException);
+    expect(warnSpy).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v1/invitations/by-token/[REDACTED]/respond 404'),
+    );
+
+    await expect(
+      lastValueFrom(
+        interceptor.intercept(
+          errHost.host as unknown as ExecutionContext,
+          { handle: () => throwError(() => new Error('boom')) } as CallHandler,
+        ),
+      ),
+    ).rejects.toThrow('boom');
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining(' 500 '));
+
+    logSpy.mockRestore();
+    warnSpy.mockRestore();
+    errorSpy.mockRestore();
   });
 
   it('validates UUIDs and IANA timezones', () => {
