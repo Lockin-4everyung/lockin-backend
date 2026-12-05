@@ -1,27 +1,37 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { OutcomeValue, Prisma } from '@prisma/client';
 import { AuthUser } from '../auth/auth.types';
+import { lockCommitment } from '../common/commitment-lock';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { classifyCheckInTime } from '../common/time';
 import { PrismaService } from '../prisma/prisma.service';
 
-const notFound = () => domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-const windowClosed = (message: string) => domainError(HttpStatus.CONFLICT, ErrorCode.WindowClosed, message);
+const notFound = () =>
+  domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
+const windowClosed = (message: string) =>
+  domainError(HttpStatus.CONFLICT, ErrorCode.WindowClosed, message);
 
 @Injectable()
 export class ParticipationService {
-  constructor(private readonly prisma: PrismaService, private readonly commands: IdempotencyService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly commands: IdempotencyService,
+  ) {}
 
   private async participant(tx: Prisma.TransactionClient, actor: AuthUser, id: string) {
-    await this.prisma.lockCommitment(tx, id);
+    await lockCommitment(tx, id);
     const member = await tx.membership.findFirst({
       where: { commitmentId: id, userId: actor.userId, response: 'accepted' },
       include: { commitment: true, checkIn: true, outcome: true },
     });
     if (!member) throw notFound();
     if (member.commitment.cancelledAt) {
-      throw domainError(HttpStatus.CONFLICT, ErrorCode.SessionCancelled, 'Commitment has been cancelled');
+      throw domainError(
+        HttpStatus.CONFLICT,
+        ErrorCode.SessionCancelled,
+        'Commitment has been cancelled',
+      );
     }
     return member;
   }
@@ -44,10 +54,20 @@ export class ParticipationService {
             classification: member.checkIn.classification,
           };
         }
-        const classification = classifyCheckInTime(member.commitment.startsAt, member.commitment.endsAt, now);
-        if (!classification) throw windowClosed('Check-in is allowed from five minutes before start until end');
-        const saved = await tx.checkIn.create({ data: { membershipId: member.id, confirmedAt: now, classification } });
-        return { confirmedAt: saved.confirmedAt.toISOString(), classification: saved.classification };
+        const classification = classifyCheckInTime(
+          member.commitment.startsAt,
+          member.commitment.endsAt,
+          now,
+        );
+        if (!classification)
+          throw windowClosed('Check-in is allowed from five minutes before start until end');
+        const saved = await tx.checkIn.create({
+          data: { membershipId: member.id, confirmedAt: now, classification },
+        });
+        return {
+          confirmedAt: saved.confirmedAt.toISOString(),
+          classification: saved.classification,
+        };
       },
     });
     return body;
@@ -68,15 +88,24 @@ export class ParticipationService {
         if (!member.checkIn) throw windowClosed('Check in before reporting an outcome');
         if (member.outcome) {
           if (member.outcome.value !== value) {
-            throw domainError(HttpStatus.CONFLICT, ErrorCode.RequestConflict, 'An outcome was already reported');
+            throw domainError(
+              HttpStatus.CONFLICT,
+              ErrorCode.RequestConflict,
+              'An outcome was already reported',
+            );
           }
-          return { value: member.outcome.value, reportedAt: member.outcome.reportedAt.toISOString() };
+          return {
+            value: member.outcome.value,
+            reportedAt: member.outcome.reportedAt.toISOString(),
+          };
         }
         const ended = now >= member.commitment.endsAt;
         if (value === 'completed' ? !ended : ended) {
           throw windowClosed('Report left early before end, or completed from end onward');
         }
-        const saved = await tx.outcome.create({ data: { membershipId: member.id, value, reportedAt: now } });
+        const saved = await tx.outcome.create({
+          data: { membershipId: member.id, value, reportedAt: now },
+        });
         return { value: saved.value, reportedAt: saved.reportedAt.toISOString() };
       },
     });

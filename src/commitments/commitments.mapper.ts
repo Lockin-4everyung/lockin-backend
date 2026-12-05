@@ -110,7 +110,12 @@ export class CommitmentsMapper {
   }
 
   toScheduleItemDto(row: ScheduleRow, tServer: Date): ScheduleItemDto {
-    const effectiveStatus = computeEffectiveStatus(row.startsAt, row.endsAt, row.cancelledAt, tServer);
+    const effectiveStatus = computeEffectiveStatus(
+      row.startsAt,
+      row.endsAt,
+      row.cancelledAt,
+      tServer,
+    );
     const mine = row.memberships[0];
     const myCheckIn = mine?.checkIn
       ? {
@@ -149,7 +154,7 @@ export class CommitmentsMapper {
       effectiveStatus,
       scheduleChangedAt: row.scheduleChangedAt ? row.scheduleChangedAt.toISOString() : null,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
-      myRole: mine.role,
+      myRole: mine?.role ?? 'invitee',
       acceptedCount: effectiveStatus === 'cancelled' ? null : row._count.memberships,
       myCheckIn,
       myOutcome,

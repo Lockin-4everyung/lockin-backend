@@ -7,7 +7,6 @@ import { isBeforeModifyCutoff } from '../common/time';
 import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailOutboxService } from '../mail/mail-outbox.service';
 import { MailTemplateService } from '../mail/mail-template.service';
-import { PrismaService } from '../prisma/prisma.service';
 import { CommitmentsMapper } from './commitments.mapper';
 import { CommitmentsRepository, CommitmentWithRelations } from './commitments.repository';
 import { CommitmentDetailDto, WithdrawResponseDto } from './dto/commitment.dto';
@@ -17,7 +16,6 @@ import { UpdateCommitmentDto } from './dto/update-commitment.dto';
 @Injectable()
 export class CommitmentsService {
   constructor(
-    private readonly prisma: PrismaService,
     private readonly repository: CommitmentsRepository,
     private readonly mapper: CommitmentsMapper,
     private readonly idempotency: IdempotencyService,
@@ -66,55 +64,28 @@ export class CommitmentsService {
           );
         }
 
-        const creator = await tx.user.findUnique({ where: { id: actor.userId } });
-        const inviterLabel = creator?.displayName || actor.email;
-
+        const inviterLabel = await this.repository.findCreatorLabel(tx, actor.userId, actor.email);
         const rawToken = this.tokenCrypto.generateInviteToken();
         const inviteUrl = this.tokenCrypto.buildInviteUrl(rawToken);
 
-        const created = await tx.commitment.create({
-          data: {
-            creatorId: actor.userId,
-            purpose: input.purpose,
-            startsAt,
-            endsAt,
-            displayTimezone: input.displayTimezone,
-            color: input.color ?? null,
-            inviteLink: {
-              create: {
-                tokenHash: this.tokenCrypto.sha256Hex(rawToken),
-                encryptedToken: this.tokenCrypto.encryptInviteToken(rawToken),
-              },
-            },
-          },
-        });
-
-        await tx.membership.create({
-          data: {
-            commitmentId: created.id,
-            userId: actor.userId,
-            role: 'creator',
-            response: 'accepted',
-            respondedAt: tServer,
-          },
+        const created = await this.repository.createWithCreatorAndLink(tx, {
+          creatorId: actor.userId,
+          purpose: input.purpose,
+          startsAt,
+          endsAt,
+          displayTimezone: input.displayTimezone,
+          color: input.color ?? null,
+          tokenHash: this.tokenCrypto.sha256Hex(rawToken),
+          encryptedToken: this.tokenCrypto.encryptInviteToken(rawToken),
+          respondedAt: tServer,
         });
 
         for (const email of input.inviteeEmails) {
-          const membership = await tx.membership.create({
-            data: {
-              commitmentId: created.id,
-              role: 'invitee',
-              response: 'pending',
-            },
-          });
-          await tx.invitation.create({
-            data: {
-              commitmentId: created.id,
-              membershipId: membership.id,
-              targetEmail: email,
-              emailSentAt: tServer,
-              expiresAt: startsAt,
-            },
+          await this.repository.createInviteeSlot(tx, {
+            commitmentId: created.id,
+            targetEmail: email,
+            emailSentAt: tServer,
+            expiresAt: startsAt,
           });
           enqueuedMailIds.push(
             await this.mailOutbox.enqueue(
@@ -133,7 +104,11 @@ export class CommitmentsService {
         }
 
         const full = await this.requireCommitment(tx, created.id);
-        return this.mapper.toDetailDto(full, actor.userId, tServer) as unknown as Prisma.InputJsonValue;
+        return this.mapper.toDetailDto(
+          full,
+          actor.userId,
+          tServer,
+        ) as unknown as Prisma.InputJsonValue;
       },
     });
 
@@ -146,16 +121,8 @@ export class CommitmentsService {
 
   async findOne(actor: AuthUser, id: string): Promise<CommitmentDetailDto> {
     const tServer = new Date();
-    const commitment = await this.repository.findDetailById(id);
-
+    const commitment = await this.repository.findDetailForActor(id, actor.userId);
     if (!commitment) {
-      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
-    }
-
-    const myMembership = commitment.memberships.find(
-      (m) => m.userId === actor.userId && (m.role === 'creator' || m.response === 'accepted'),
-    );
-    if (!myMembership) {
       throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
     }
 
@@ -183,22 +150,25 @@ export class CommitmentsService {
       requestId,
       command: 'update_commitment',
       payload: { id, ...input },
-      onReplayCheck: async (tx) => {
-        const current = await tx.commitment.findUnique({ where: { id } });
-        if (!current || current.creatorId !== actor.userId) {
-          throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Not permitted to access this commitment');
-        }
-      },
+      onReplayCheck: async (tx) => this.assertCreatorForReplay(tx, id, actor.userId),
       handler: async (tx) => {
-        await this.prisma.lockCommitment(tx, id);
+        await this.repository.lockForUpdate(tx, id);
         const tServer = new Date();
         const existing = await this.requireCommitment(tx, id);
 
         if (existing.creatorId !== actor.userId) {
-          throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Only the creator can edit this commitment');
+          throw domainError(
+            HttpStatus.FORBIDDEN,
+            ErrorCode.Forbidden,
+            'Only the creator can edit this commitment',
+          );
         }
         if (existing.cancelledAt !== null) {
-          throw domainError(HttpStatus.CONFLICT, ErrorCode.SessionCancelled, 'Cancelled commitment cannot be edited');
+          throw domainError(
+            HttpStatus.CONFLICT,
+            ErrorCode.SessionCancelled,
+            'Cancelled commitment cannot be edited',
+          );
         }
         if (!isBeforeModifyCutoff(existing.startsAt, existing.cancelledAt, tServer)) {
           throw domainError(
@@ -240,90 +210,31 @@ export class CommitmentsService {
         const nextTimezone = input.displayTimezone ?? existing.displayTimezone;
         const nextColor = input.color !== undefined ? input.color : existing.color;
 
-        const creatorUser = await tx.user.findUnique({ where: { id: actor.userId } });
-        const inviterLabel = creatorUser?.displayName || actor.email;
+        const inviterLabel = await this.repository.findCreatorLabel(tx, actor.userId, actor.email);
+        const inviteUrlForMail = await this.resolveInviteUrlForUpdate(
+          tx,
+          id,
+          existing,
+          input.inviteeEmails,
+        );
 
-        let inviteUrlForMail = '';
-        if (existing.inviteLink?.encryptedToken) {
-          inviteUrlForMail = this.tokenCrypto.buildInviteUrl(
-            this.tokenCrypto.decryptInviteToken(existing.inviteLink.encryptedToken),
-          );
-        } else if (
-          existing.inviteLink &&
-          input.inviteeEmails?.some(
-            (email) => !existing.invitations.some((inv) => inv.revokedAt === null && inv.targetEmail === email),
-          )
-        ) {
-          const rawToken = this.tokenCrypto.generateInviteToken();
-          await tx.inviteLink.update({
-            where: { commitmentId: id },
-            data: {
-              tokenHash: this.tokenCrypto.sha256Hex(rawToken),
-              encryptedToken: this.tokenCrypto.encryptInviteToken(rawToken),
-            },
-          });
-          inviteUrlForMail = this.tokenCrypto.buildInviteUrl(rawToken);
-        }
-
-        await tx.commitment.update({
-          where: { id },
-          data: {
-            purpose: nextPurpose,
-            startsAt: nextStartsAt,
-            endsAt: nextEndsAt,
-            displayTimezone: nextTimezone,
-            color: nextColor,
-            version: { increment: 1 },
-            scheduleChangedAt: timeChanged ? tServer : existing.scheduleChangedAt,
-          },
+        await this.repository.updateDetails(tx, id, {
+          purpose: nextPurpose,
+          startsAt: nextStartsAt,
+          endsAt: nextEndsAt,
+          displayTimezone: nextTimezone,
+          color: nextColor,
+          scheduleChangedAt: timeChanged ? tServer : existing.scheduleChangedAt,
         });
 
-        const activeInvitations = existing.invitations.filter((inv) => inv.revokedAt === null);
-        const newInviteEmails: string[] = [];
-
-        if (input.inviteeEmails) {
-          const desiredSet = new Set(input.inviteeEmails);
-          const currentByEmail = new Map(activeInvitations.map((inv) => [inv.targetEmail, inv]));
-
-          for (const inv of activeInvitations) {
-            if (!desiredSet.has(inv.targetEmail)) {
-              await tx.invitation.update({
-                where: { id: inv.id },
-                data: { revokedAt: tServer },
-              });
-              await tx.membership.update({
-                where: { id: inv.membershipId },
-                data: {
-                  userId: null,
-                  response: 'declined',
-                  respondedAt: tServer,
-                },
-              });
-            }
-          }
-
-          for (const email of input.inviteeEmails) {
-            if (!currentByEmail.has(email)) {
-              const membership = await tx.membership.create({
-                data: {
-                  commitmentId: id,
-                  role: 'invitee',
-                  response: 'pending',
-                },
-              });
-              await tx.invitation.create({
-                data: {
-                  commitmentId: id,
-                  membershipId: membership.id,
-                  targetEmail: email,
-                  emailSentAt: tServer,
-                  expiresAt: nextStartsAt,
-                },
-              });
-              newInviteEmails.push(email);
-            }
-          }
-        }
+        const newInviteEmails = await this.syncInvitees(
+          tx,
+          id,
+          existing,
+          input.inviteeEmails,
+          nextStartsAt,
+          tServer,
+        );
 
         const notifyStartsAt = nextStartsAt.toISOString();
         const notifyEndsAt = nextEndsAt.toISOString();
@@ -346,22 +257,8 @@ export class CommitmentsService {
         }
 
         if (timeChanged) {
-          await tx.invitation.updateMany({
-            where: {
-              commitmentId: id,
-              revokedAt: null,
-              membership: { response: 'pending' },
-            },
-            data: { expiresAt: nextStartsAt },
-          });
-
-          const updatedActive = await tx.invitation.findMany({
-            where: {
-              commitmentId: id,
-              revokedAt: null,
-              membership: { response: { in: ['accepted', 'pending'] } },
-            },
-          });
+          await this.repository.syncPendingInvitationExpiry(tx, id, nextStartsAt);
+          const updatedActive = await this.repository.findActiveInvitations(tx, id);
           const newlyAdded = new Set(newInviteEmails);
           for (const inv of updatedActive) {
             if (!newlyAdded.has(inv.targetEmail)) {
@@ -383,7 +280,11 @@ export class CommitmentsService {
         }
 
         const refreshed = await this.requireCommitment(tx, id);
-        return this.mapper.toDetailDto(refreshed, actor.userId, tServer) as unknown as Prisma.InputJsonValue;
+        return this.mapper.toDetailDto(
+          refreshed,
+          actor.userId,
+          tServer,
+        ) as unknown as Prisma.InputJsonValue;
       },
     });
 
@@ -394,32 +295,31 @@ export class CommitmentsService {
     return body as unknown as CommitmentDetailDto;
   }
 
-  async cancel(
-    actor: AuthUser,
-    id: string,
-    requestId?: string,
-  ): Promise<CommitmentDetailDto> {
+  async cancel(actor: AuthUser, id: string, requestId?: string): Promise<CommitmentDetailDto> {
     const { body } = await this.idempotency.execute({
       actorId: actor.userId,
       requestId,
       command: 'cancel_commitment',
       payload: { id },
-      onReplayCheck: async (tx) => {
-        const current = await tx.commitment.findUnique({ where: { id } });
-        if (!current || current.creatorId !== actor.userId) {
-          throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Not permitted to access this commitment');
-        }
-      },
+      onReplayCheck: async (tx) => this.assertCreatorForReplay(tx, id, actor.userId),
       handler: async (tx) => {
-        await this.prisma.lockCommitment(tx, id);
+        await this.repository.lockForUpdate(tx, id);
         const tServer = new Date();
         const existing = await this.requireCommitment(tx, id);
 
         if (existing.creatorId !== actor.userId) {
-          throw domainError(HttpStatus.FORBIDDEN, ErrorCode.Forbidden, 'Only the creator can cancel this commitment');
+          throw domainError(
+            HttpStatus.FORBIDDEN,
+            ErrorCode.Forbidden,
+            'Only the creator can cancel this commitment',
+          );
         }
         if (existing.cancelledAt !== null) {
-          throw domainError(HttpStatus.CONFLICT, ErrorCode.SessionCancelled, 'Commitment is already cancelled');
+          throw domainError(
+            HttpStatus.CONFLICT,
+            ErrorCode.SessionCancelled,
+            'Commitment is already cancelled',
+          );
         }
         if (!isBeforeModifyCutoff(existing.startsAt, existing.cancelledAt, tServer)) {
           throw domainError(
@@ -429,24 +329,14 @@ export class CommitmentsService {
           );
         }
 
-        await tx.commitment.update({
-          where: { id },
-          data: {
-            cancelledAt: tServer,
-            version: { increment: 1 },
-          },
-        });
-        await tx.inviteLink.updateMany({
-          where: { commitmentId: id, revokedAt: null },
-          data: { revokedAt: tServer },
-        });
-        await tx.invitation.updateMany({
-          where: { commitmentId: id, revokedAt: null },
-          data: { revokedAt: tServer },
-        });
+        await this.repository.markCancelled(tx, id, tServer);
 
         const refreshed = await this.requireCommitment(tx, id);
-        return this.mapper.toDetailDto(refreshed, actor.userId, tServer) as unknown as Prisma.InputJsonValue;
+        return this.mapper.toDetailDto(
+          refreshed,
+          actor.userId,
+          tServer,
+        ) as unknown as Prisma.InputJsonValue;
       },
     });
 
@@ -464,13 +354,11 @@ export class CommitmentsService {
       command: 'withdraw_after_change',
       payload: { id },
       onReplayCheck: async (tx) => {
-        const commitment = await tx.commitment.findUnique({ where: { id } });
+        const commitment = await this.repository.findById(id, tx);
         if (!commitment) {
           throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
         }
-        const membership = await tx.membership.findFirst({
-          where: { commitmentId: id, userId: actor.userId, role: 'invitee' },
-        });
+        const membership = await this.repository.findInviteeMembership(tx, id, actor.userId);
         if (!membership) {
           throw domainError(
             HttpStatus.FORBIDDEN,
@@ -480,14 +368,18 @@ export class CommitmentsService {
         }
       },
       handler: async (tx) => {
-        await this.prisma.lockCommitment(tx, id);
+        await this.repository.lockForUpdate(tx, id);
         const tServer = new Date();
-        const commitment = await tx.commitment.findUnique({ where: { id } });
+        const commitment = await this.repository.findById(id, tx);
         if (!commitment) {
           throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
         }
         if (commitment.cancelledAt !== null) {
-          throw domainError(HttpStatus.CONFLICT, ErrorCode.SessionCancelled, 'Commitment has been cancelled');
+          throw domainError(
+            HttpStatus.CONFLICT,
+            ErrorCode.SessionCancelled,
+            'Commitment has been cancelled',
+          );
         }
         if (commitment.scheduleChangedAt === null) {
           throw domainError(
@@ -504,14 +396,12 @@ export class CommitmentsService {
           );
         }
 
-        const membership = await tx.membership.findFirst({
-          where: {
-            commitmentId: id,
-            userId: actor.userId,
-            role: 'invitee',
-            response: 'accepted',
-          },
-        });
+        const membership = await this.repository.findInviteeMembership(
+          tx,
+          id,
+          actor.userId,
+          'accepted',
+        );
         if (!membership) {
           throw domainError(
             HttpStatus.FORBIDDEN,
@@ -520,13 +410,7 @@ export class CommitmentsService {
           );
         }
 
-        await tx.membership.update({
-          where: { id: membership.id },
-          data: {
-            response: 'declined',
-            respondedAt: tServer,
-          },
-        });
+        await this.repository.declineMembership(tx, membership.id, tServer);
 
         return {
           commitmentId: id,
@@ -537,6 +421,94 @@ export class CommitmentsService {
     });
 
     return body as WithdrawResponseDto;
+  }
+
+  private async assertCreatorForReplay(
+    tx: Prisma.TransactionClient,
+    id: string,
+    actorUserId: string,
+  ): Promise<void> {
+    const current = await this.repository.findById(id, tx);
+    if (!current) {
+      throw domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
+    }
+    if (current.creatorId !== actorUserId) {
+      throw domainError(
+        HttpStatus.FORBIDDEN,
+        ErrorCode.Forbidden,
+        'Not permitted to access this commitment',
+      );
+    }
+  }
+
+  private async resolveInviteUrlForUpdate(
+    tx: Prisma.TransactionClient,
+    id: string,
+    existing: CommitmentWithRelations,
+    inviteeEmails?: string[],
+  ): Promise<string> {
+    if (existing.inviteLink?.encryptedToken) {
+      return this.tokenCrypto.buildInviteUrl(
+        this.tokenCrypto.decryptInviteToken(existing.inviteLink.encryptedToken),
+      );
+    }
+    const hasNewInvitee = inviteeEmails?.some(
+      (email) =>
+        !existing.invitations.some((inv) => inv.revokedAt === null && inv.targetEmail === email),
+    );
+    if (existing.inviteLink && hasNewInvitee) {
+      const rawToken = this.tokenCrypto.generateInviteToken();
+      await this.repository.rotateInviteLink(
+        tx,
+        id,
+        this.tokenCrypto.sha256Hex(rawToken),
+        this.tokenCrypto.encryptInviteToken(rawToken),
+      );
+      return this.tokenCrypto.buildInviteUrl(rawToken);
+    }
+    return '';
+  }
+
+  private async syncInvitees(
+    tx: Prisma.TransactionClient,
+    commitmentId: string,
+    existing: CommitmentWithRelations,
+    inviteeEmails: string[] | undefined,
+    expiresAt: Date,
+    tServer: Date,
+  ): Promise<string[]> {
+    if (!inviteeEmails) {
+      return [];
+    }
+
+    const activeInvitations = existing.invitations.filter((inv) => inv.revokedAt === null);
+    const desiredSet = new Set(inviteeEmails);
+    const currentByEmail = new Map(activeInvitations.map((inv) => [inv.targetEmail, inv]));
+
+    for (const inv of activeInvitations) {
+      if (!desiredSet.has(inv.targetEmail)) {
+        await this.repository.revokeInviteeSlot(tx, {
+          invitationId: inv.id,
+          membershipId: inv.membershipId,
+          now: tServer,
+        });
+      }
+    }
+
+    const newInviteEmails: string[] = [];
+    for (const email of inviteeEmails) {
+      if (!currentByEmail.has(email)) {
+        await this.repository.createInviteeSlot(tx, {
+          commitmentId,
+          targetEmail: email,
+          emailSentAt: tServer,
+          expiresAt,
+        });
+        newInviteEmails.push(email);
+      }
+    }
+
+    return newInviteEmails;
   }
 
   private async requireCommitment(

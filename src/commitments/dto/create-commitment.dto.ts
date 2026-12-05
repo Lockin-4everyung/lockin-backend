@@ -8,22 +8,13 @@ import {
   IsEmail,
   IsISO8601,
   IsNotEmpty,
-  IsOptional,
   IsString,
   Matches,
   MaxLength,
+  ValidateIf,
 } from 'class-validator';
 import { IsIanaTimezone } from '../../common/validators/is-iana-timezone.validator';
-
-const trimString = ({ value }: { value: unknown }) =>
-  typeof value === 'string' ? value.trim() : value;
-
-const normalizeEmailArray = ({ value }: { value: unknown }) =>
-  Array.isArray(value)
-    ? value.map((item) => (typeof item === 'string' ? item.trim().toLowerCase() : item))
-    : value;
-
-const ISO_WITH_TZ = /(Z|[+-]\d{2}:\d{2})$/;
+import { ISO_WITH_TZ, normalizeEmailArray, trimString } from './commitment-transforms';
 
 export class CreateCommitmentDto {
   @ApiProperty({ example: 'Revise OS Chapter 4 together', maxLength: 200 })
@@ -52,7 +43,7 @@ export class CreateCommitmentDto {
   displayTimezone!: string;
 
   @ApiPropertyOptional({ example: '#4F46E5', maxLength: 32 })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()
