@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform } from 'class-transformer';
-import { IsEmail, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString, Matches, MaxLength, ValidateIf } from 'class-validator';
+import { UserProfileDto } from '../../users/dto/user.dto';
 
 const trimString = ({ value }: { value: unknown }) =>
   typeof value === 'string' ? value.trim() : value;
@@ -28,7 +29,7 @@ export class VerifyOtpDto {
   code!: string;
 
   @ApiPropertyOptional({ example: 'Minh Phan', maxLength: 80 })
-  @IsOptional()
+  @ValidateIf((_, value) => value !== undefined)
   @Transform(trimString)
   @IsString()
   @IsNotEmpty()
@@ -42,29 +43,6 @@ export class RefreshTokenDto {
   @IsString()
   @IsNotEmpty()
   refreshToken!: string;
-}
-
-export class UpdateProfileDto {
-  @ApiProperty({ example: 'Minh Phan', maxLength: 80 })
-  @Transform(trimString)
-  @IsString()
-  @IsNotEmpty()
-  @MaxLength(80)
-  displayName!: string;
-}
-
-export class UserProfileDto {
-  @ApiProperty({ format: 'uuid' })
-  id!: string;
-
-  @ApiProperty({ example: 'student@hcmut.edu.vn' })
-  email!: string;
-
-  @ApiPropertyOptional({ example: 'Minh Phan', nullable: true })
-  displayName!: string | null;
-
-  @ApiProperty({ format: 'date-time' })
-  createdAt!: string;
 }
 
 export class OtpRequestedDto {

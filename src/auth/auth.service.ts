@@ -1,8 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { User } from '@prisma/client';
-import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { domainError, ErrorCode } from '../common/error-codes';
+import { TokenCryptoService } from '../common/token-crypto.service';
 import { AppConfigService } from '../config/app-config.service';
 import { MailOutboxService } from '../mail/mail-outbox.service';
 import { MailTemplateService } from '../mail/mail-template.service';
@@ -15,21 +16,11 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_WINDOW_MS = 15 * 60 * 1000;
 const OTP_MAX_REQUESTS_PER_WINDOW = 5;
 
-function sha256(value: string): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function hashOtpCode(email: string, code: string): string {
-  return sha256(`${email.toLowerCase()}:${code}`);
-}
-
 type VerifyOtpTxResult =
   | { ok: true; user: User; rawRefreshToken: string }
   | { ok: false; reason: 'invalid' | 'max_attempts' };
 
-type RefreshTxResult =
-  | { ok: true; user: User; nextRawToken: string }
-  | { ok: false };
+type RefreshTxResult = { ok: true; user: User; nextRawToken: string } | { ok: false };
 
 @Injectable()
 export class AuthService {
@@ -38,36 +29,44 @@ export class AuthService {
     private readonly jwtService: JwtService,
     private readonly mailOutbox: MailOutboxService,
     private readonly mailTemplates: MailTemplateService,
+    private readonly tokenCrypto: TokenCryptoService,
     private readonly config: AppConfigService,
   ) {}
 
+  private hashOtpCode(email: string, code: string): string {
+    return createHmac('sha256', this.config.jwtAccessSecret)
+      .update(`${email.toLowerCase()}:${code}`)
+      .digest('hex');
+  }
+
   async requestOtp(rawEmail: string): Promise<OtpRequestedDto> {
     const email = rawEmail.trim().toLowerCase();
-    const now = new Date();
-    const windowStart = new Date(now.getTime() - OTP_WINDOW_MS);
-
-    const recentCount = await this.prisma.otpChallenge.count({
-      where: {
-        email,
-        createdAt: { gte: windowStart },
-      },
-    });
-    if (recentCount >= OTP_MAX_REQUESTS_PER_WINDOW) {
-      throw domainError(
-        HttpStatus.TOO_MANY_REQUESTS,
-        ErrorCode.OtpRateLimited,
-        'Too many verification code requests. Please try again later.',
-      );
-    }
-
     const code = String(randomInt(100000, 1000000));
-    const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
 
     const outboxId = await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT 1 AS locked FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`otp:${email}`}, 0))) AS otp_lock`;
+      const now = new Date();
+      const windowStart = new Date(now.getTime() - OTP_WINDOW_MS);
+
+      const recentCount = await tx.otpChallenge.count({
+        where: {
+          email,
+          createdAt: { gte: windowStart },
+        },
+      });
+      if (recentCount >= OTP_MAX_REQUESTS_PER_WINDOW) {
+        throw domainError(
+          HttpStatus.TOO_MANY_REQUESTS,
+          ErrorCode.OtpRateLimited,
+          'Too many verification code requests. Please try again later.',
+        );
+      }
+
+      const expiresAt = new Date(now.getTime() + OTP_TTL_MS);
       await tx.otpChallenge.create({
         data: {
           email,
-          codeHash: hashOtpCode(email, code),
+          codeHash: this.hashOtpCode(email, code),
           expiresAt,
         },
       });
@@ -106,7 +105,7 @@ export class AuthService {
       }
 
       const expected = Buffer.from(challenge.codeHash, 'hex');
-      const actual = Buffer.from(hashOtpCode(email, code), 'hex');
+      const actual = Buffer.from(this.hashOtpCode(email, code), 'hex');
       const matches = expected.length === actual.length && timingSafeEqual(expected, actual);
 
       if (!matches) {
@@ -136,7 +135,7 @@ export class AuthService {
         data: {
           userId: user.id,
           familyId: randomUUID(),
-          tokenHash: sha256(rawRefreshToken),
+          tokenHash: this.tokenCrypto.sha256Hex(rawRefreshToken),
           expiresAt: new Date(now.getTime() + this.config.jwtRefreshTtlSeconds * 1000),
         },
       });
@@ -162,7 +161,7 @@ export class AuthService {
   }
 
   async refresh(rawRefreshToken: string): Promise<AuthTokensDto> {
-    const tokenHash = sha256(rawRefreshToken);
+    const tokenHash = this.tokenCrypto.sha256Hex(rawRefreshToken);
 
     const rotated = await this.prisma.$transaction(async (tx): Promise<RefreshTxResult> => {
       await tx.$queryRaw`SELECT id FROM refresh_tokens WHERE token_hash = ${tokenHash} FOR UPDATE`;
@@ -196,7 +195,7 @@ export class AuthService {
         data: {
           userId: existing.userId,
           familyId: existing.familyId,
-          tokenHash: sha256(nextRawToken),
+          tokenHash: this.tokenCrypto.sha256Hex(nextRawToken),
           expiresAt: new Date(now.getTime() + this.config.jwtRefreshTtlSeconds * 1000),
         },
       });
@@ -213,7 +212,11 @@ export class AuthService {
     });
 
     if (!rotated.ok) {
-      throw domainError(HttpStatus.UNAUTHORIZED, ErrorCode.AuthRequired, 'Invalid or expired refresh token');
+      throw domainError(
+        HttpStatus.UNAUTHORIZED,
+        ErrorCode.AuthRequired,
+        'Invalid or expired refresh token',
+      );
     }
 
     const accessToken = await this.signAccessToken(rotated.user);
@@ -226,7 +229,7 @@ export class AuthService {
   }
 
   async logout(userId: string, rawRefreshToken: string): Promise<LogoutResponseDto> {
-    const tokenHash = sha256(rawRefreshToken);
+    const tokenHash = this.tokenCrypto.sha256Hex(rawRefreshToken);
     await this.prisma.refreshToken.updateMany({
       where: {
         userId,
