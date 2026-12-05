@@ -10,12 +10,13 @@ import {
 } from '@nestjs/swagger';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
-import { CheckInSummaryDto, OutcomeSummaryDto } from '../commitments/dto/commitment.dto';
 import { ApiErrorDto } from '../common/api-error.dto';
 import { IdempotencyKey } from '../common/decorators/idempotency-key.decorator';
 import { ParseUuidOrNotFoundPipe } from '../common/pipes/parse-uuid-or-not-found.pipe';
-import { ReportOutcomeDto } from './dto/participation.dto';
+import { CheckInSummaryDto, OutcomeSummaryDto, ReportOutcomeDto } from './dto/participation.dto';
 import { ParticipationService } from './participation.service';
+
+const commitmentUuidPipe = new ParseUuidOrNotFoundPipe();
 
 @ApiTags('Participation')
 @ApiBearerAuth()
@@ -25,16 +26,22 @@ export class ParticipationController {
 
   @Post('check-in')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Confirm attendance during the check-in window [startsAt - 5m, endsAt)' })
+  @ApiOperation({
+    summary: 'Confirm attendance during the check-in window [startsAt - 5m, endsAt)',
+  })
   @ApiParam({ name: 'id', description: 'Commitment UUID' })
-  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client request ID for safe retries',
+  })
   @ApiOkResponse({ type: CheckInSummaryDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
   @ApiResponse({ status: 404, type: ApiErrorDto })
   @ApiResponse({ status: 409, type: ApiErrorDto })
   checkIn(
     @CurrentUser() actor: AuthUser,
-    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @Param('id', commitmentUuidPipe) id: string,
     @IdempotencyKey() key?: string,
   ): Promise<CheckInSummaryDto> {
     return this.participation.checkIn(actor, id, key);
@@ -42,9 +49,15 @@ export class ParticipationController {
 
   @Post('outcome')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Self-report session outcome (left_early before end, or completed from end onward)' })
+  @ApiOperation({
+    summary: 'Self-report session outcome (left_early before end, or completed from end onward)',
+  })
   @ApiParam({ name: 'id', description: 'Commitment UUID' })
-  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client request ID for safe retries',
+  })
   @ApiOkResponse({ type: OutcomeSummaryDto })
   @ApiResponse({ status: 400, type: ApiErrorDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
@@ -52,7 +65,7 @@ export class ParticipationController {
   @ApiResponse({ status: 409, type: ApiErrorDto })
   reportOutcome(
     @CurrentUser() actor: AuthUser,
-    @Param('id', new ParseUuidOrNotFoundPipe()) id: string,
+    @Param('id', commitmentUuidPipe) id: string,
     @Body() body: ReportOutcomeDto,
     @IdempotencyKey() key?: string,
   ): Promise<OutcomeSummaryDto> {

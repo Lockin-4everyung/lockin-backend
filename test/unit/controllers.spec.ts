@@ -97,14 +97,14 @@ describe('HTTP Controllers delegation', () => {
     await iCtrl.listPending(actor, { status: 'pending' });
     await iCtrl.preview(actor, 'tok');
     await iCtrl.respond(actor, 'tok', { action: 'accept' }, 'idem-5');
-    await iCtrl.resend(actor, 'c1', 'inv-1');
+    await iCtrl.resend(actor, 'c1', 'inv-1', 'idem-resend');
     await pCtrl.checkIn(actor, 'c1', 'idem-6');
     await pCtrl.reportOutcome(actor, 'c1', { value: 'completed' }, 'idem-7');
 
     expect(invitationsService.listPending).toHaveBeenCalledWith(actor);
     expect(invitationsService.preview).toHaveBeenCalledWith(actor, 'tok');
     expect(invitationsService.respond).toHaveBeenCalledWith(actor, 'tok', 'accept', 'idem-5');
-    expect(invitationsService.resend).toHaveBeenCalledWith(actor, 'c1', 'inv-1');
+    expect(invitationsService.resend).toHaveBeenCalledWith(actor, 'c1', 'inv-1', 'idem-resend');
     expect(participationService.checkIn).toHaveBeenCalledWith(actor, 'c1', 'idem-6');
     expect(participationService.reportOutcome).toHaveBeenCalledWith(actor, 'c1', 'completed', 'idem-7');
   });
