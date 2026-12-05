@@ -2,9 +2,13 @@ import { ExecutionContext, HttpStatus } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
-import { createHash } from 'node:crypto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { createHmac } from 'node:crypto';
 import { AuthGuard } from '../../src/auth/auth.guard';
 import { AuthService } from '../../src/auth/auth.service';
+import { VerifyOtpDto } from '../../src/auth/dto/auth.dto';
+import { TokenCryptoService } from '../../src/common/token-crypto.service';
 import { AppConfigService } from '../../src/config/app-config.service';
 import { HealthController } from '../../src/health/health.controller';
 import { HealthService } from '../../src/health/health.service';
@@ -13,14 +17,19 @@ import { MailTemplateService } from '../../src/mail/mail-template.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
 import { UsersService } from '../../src/users/users.service';
 
-const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
+const TEST_SECRET = 'test-access-secret-key-at-least-32-chars';
+const hmacOtp = (email: string, code: string) =>
+  createHmac('sha256', TEST_SECRET).update(`${email.toLowerCase()}:${code}`).digest('hex');
 
 describe('AuthService', () => {
   const config = {
-    jwtAccessSecret: 'test-access-secret-key-at-least-32-chars',
+    jwtAccessSecret: TEST_SECRET,
     jwtAccessTtlSeconds: 900,
     jwtRefreshTtlSeconds: 3600,
+    inviteTokenSecret: TEST_SECRET,
+    inviteLinkBaseUrl: 'lockin://invite',
   } as AppConfigService;
+  const tokenCrypto = new TokenCryptoService(config);
 
   function makeService(prismaOverrides: Record<string, unknown> = {}) {
     const jwtService = { signAsync: jest.fn().mockResolvedValue('signed-jwt') } as unknown as JwtService;
@@ -30,33 +39,51 @@ describe('AuthService', () => {
     } as unknown as MailOutboxService;
     const mailTemplates = new MailTemplateService();
     const prisma = {
-      otpChallenge: { count: jest.fn().mockResolvedValue(0) },
       refreshToken: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
       $transaction: jest.fn(),
       ...prismaOverrides,
     } as unknown as PrismaService;
-    const service = new AuthService(prisma, jwtService, mailOutbox, mailTemplates, config);
+    const service = new AuthService(prisma, jwtService, mailOutbox, mailTemplates, tokenCrypto, config);
     return { service, prisma, jwtService, mailOutbox };
   }
 
-  it('requests OTP, enqueues mail, and enforces per-email rate limit', async () => {
-    const tx = { otpChallenge: { create: jest.fn().mockResolvedValue({ id: 'otp-1' }) } };
-    const { service, prisma, mailOutbox } = makeService({
+  it('requests OTP inside a locked transaction, enqueues mail, and enforces per-email rate limit', async () => {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ locked: 1 }]),
+      otpChallenge: {
+        count: jest.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(5),
+        create: jest.fn().mockResolvedValue({ id: 'otp-1' }),
+      },
+    };
+    const { service, mailOutbox } = makeService({
       $transaction: jest.fn(async (cb) => cb(tx)),
     });
 
     const res = await service.requestOtp('  Student@HCMUT.edu.vn ');
     expect(res.expiresInSeconds).toBe(600);
+    expect(tx.$queryRaw).toHaveBeenCalledTimes(1);
     expect(tx.otpChallenge.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ email: 'student@hcmut.edu.vn' }) }),
     );
     expect(mailOutbox.enqueue).toHaveBeenCalledTimes(1);
     expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledWith(['outbox-1']);
 
-    (prisma.otpChallenge.count as jest.Mock).mockResolvedValueOnce(5);
     await expect(service.requestOtp('student@hcmut.edu.vn')).rejects.toMatchObject({
       status: HttpStatus.TOO_MANY_REQUESTS,
     });
+  });
+
+  it('rejects null displayName in VerifyOtpDto while allowing omitted displayName', async () => {
+    const omitted = plainToInstance(VerifyOtpDto, { email: 'a@b.com', code: '123456' });
+    expect(await validate(omitted)).toHaveLength(0);
+
+    const nullName = plainToInstance(VerifyOtpDto, {
+      email: 'a@b.com',
+      code: '123456',
+      displayName: null,
+    });
+    const errors = await validate(nullName);
+    expect(errors.some((e) => e.property === 'displayName')).toBe(true);
   });
 
   it('verifies OTP across invalid, expired, max attempts, wrong code, and success paths', async () => {
@@ -81,7 +108,7 @@ describe('AuthService', () => {
     // Expired
     tx.otpChallenge.findFirst.mockResolvedValueOnce({
       id: 'c1',
-      codeHash: sha256(`${email}:123456`),
+      codeHash: hmacOtp(email, '123456'),
       expiresAt: past,
       attempts: 0,
     });
@@ -90,7 +117,7 @@ describe('AuthService', () => {
     // Max attempts
     tx.otpChallenge.findFirst.mockResolvedValueOnce({
       id: 'c2',
-      codeHash: sha256(`${email}:123456`),
+      codeHash: hmacOtp(email, '123456'),
       expiresAt: future,
       attempts: 5,
     });
@@ -99,7 +126,7 @@ describe('AuthService', () => {
     // Wrong code increments attempts
     tx.otpChallenge.findFirst.mockResolvedValueOnce({
       id: 'c3',
-      codeHash: sha256(`${email}:123456`),
+      codeHash: hmacOtp(email, '123456'),
       expiresAt: future,
       attempts: 1,
     });
@@ -112,7 +139,7 @@ describe('AuthService', () => {
     // Valid code issues access & refresh tokens
     tx.otpChallenge.findFirst.mockResolvedValueOnce({
       id: 'c4',
-      codeHash: sha256(`${email}:654321`),
+      codeHash: hmacOtp(email, '654321'),
       expiresAt: future,
       attempts: 0,
     });
@@ -198,24 +225,32 @@ describe('AuthGuard', () => {
 
   function makeContext(headers: Record<string, string | string[] | undefined>) {
     const request: { headers: Record<string, string | string[] | undefined>; user?: unknown } = { headers };
+    const setHeader = jest.fn();
+    const response = { setHeader };
     const ctx = {
       getHandler: () => ({}),
       getClass: () => ({}),
-      switchToHttp: () => ({ getRequest: () => request }),
+      switchToHttp: () => ({ getRequest: () => request, getResponse: () => response }),
     } as unknown as ExecutionContext;
-    return { ctx, request };
+    return { ctx, request, setHeader };
   }
 
-  it('allows public routes and authenticates valid Bearer tokens', async () => {
+  it('allows public routes, verifies user exists in DB, and sets WWW-Authenticate on 401', async () => {
     const jwt = { verifyAsync: jest.fn() } as unknown as JwtService;
     const reflector = { getAllAndOverride: jest.fn() } as unknown as Reflector;
-    const guard = new AuthGuard(jwt, config, reflector);
+    const prisma = {
+      user: { findUnique: jest.fn() },
+    } as unknown as PrismaService;
+    const guard = new AuthGuard(jwt, config, reflector, prisma);
 
     (reflector.getAllAndOverride as jest.Mock).mockReturnValueOnce(true);
     expect(await guard.canActivate(makeContext({}).ctx)).toBe(true);
 
     (reflector.getAllAndOverride as jest.Mock).mockReturnValue(false);
-    await expect(guard.canActivate(makeContext({}).ctx)).rejects.toMatchObject({ status: 401 });
+    const missing = makeContext({});
+    await expect(guard.canActivate(missing.ctx)).rejects.toMatchObject({ status: 401 });
+    expect(missing.setHeader).toHaveBeenCalledWith('WWW-Authenticate', 'Bearer');
+
     await expect(guard.canActivate(makeContext({ authorization: 'Bearer   ' }).ctx)).rejects.toMatchObject({
       status: 401,
     });
@@ -225,10 +260,19 @@ describe('AuthGuard', () => {
       status: 401,
     });
 
-    (jwt.verifyAsync as jest.Mock).mockResolvedValueOnce({ sub: 'u1', email: 'a@b.com', type: 'access' });
+    // Deleted user is rejected immediately
+    (jwt.verifyAsync as jest.Mock).mockResolvedValueOnce({ sub: 'deleted-u', email: 'a@b.com', type: 'access' });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce(null);
+    const deleted = makeContext({ authorization: 'Bearer deleted-token' });
+    await expect(guard.canActivate(deleted.ctx)).rejects.toMatchObject({ status: 401 });
+    expect(deleted.setHeader).toHaveBeenCalledWith('WWW-Authenticate', 'Bearer');
+
+    // Valid token + existing user uses DB email
+    (jwt.verifyAsync as jest.Mock).mockResolvedValueOnce({ sub: 'u1', email: 'old@b.com', type: 'access' });
+    (prisma.user.findUnique as jest.Mock).mockResolvedValueOnce({ id: 'u1', email: 'fresh@b.com' });
     const valid = makeContext({ authorization: 'Bearer good-token' });
     expect(await guard.canActivate(valid.ctx)).toBe(true);
-    expect(valid.request.user).toEqual({ userId: 'u1', email: 'a@b.com' });
+    expect(valid.request.user).toEqual({ userId: 'u1', email: 'fresh@b.com' });
   });
 });
 

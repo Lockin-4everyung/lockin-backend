@@ -1,6 +1,7 @@
 import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { ApiErrorDto } from '../common/api-error.dto';
+import { RouteThrottleLimit } from '../common/decorators/route-throttle-limit.decorator';
 import { AuthService } from './auth.service';
 import { AuthUser } from './auth.types';
 import { CurrentUser } from './current-user.decorator';
@@ -20,6 +21,7 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Public()
+  @RouteThrottleLimit(10)
   @Post('otp/request')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Request a 6-digit email OTP verification code' })
@@ -31,6 +33,7 @@ export class AuthController {
   }
 
   @Public()
+  @RouteThrottleLimit(20)
   @Post('otp/verify')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Verify email OTP and obtain JWT access & refresh tokens' })
@@ -43,6 +46,7 @@ export class AuthController {
   }
 
   @Public()
+  @RouteThrottleLimit(20)
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Rotate refresh token and obtain a new access token' })
@@ -59,10 +63,7 @@ export class AuthController {
   @ApiOperation({ summary: 'Revoke the current refresh token' })
   @ApiOkResponse({ type: LogoutResponseDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
-  logout(
-    @CurrentUser() user: AuthUser,
-    @Body() body: RefreshTokenDto,
-  ): Promise<LogoutResponseDto> {
+  logout(@CurrentUser() user: AuthUser, @Body() body: RefreshTokenDto): Promise<LogoutResponseDto> {
     return this.authService.logout(user.userId, body.refreshToken);
   }
 }

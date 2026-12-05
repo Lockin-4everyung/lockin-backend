@@ -1,9 +1,10 @@
-import { Module } from '@nestjs/common';
-import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { ExecutionContext, Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, Reflector } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AuthGuard } from './auth/auth.guard';
 import { AuthModule } from './auth/auth.module';
 import { CommitmentsModule } from './commitments/commitments.module';
+import { ROUTE_THROTTLE_LIMIT_KEY } from './common/decorators/route-throttle-limit.decorator';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { RequestContextInterceptor } from './common/interceptors/request-context.interceptor';
 import { AppConfigModule } from './config/app-config.module';
@@ -18,12 +19,18 @@ import { UsersModule } from './users/users.module';
   imports: [
     AppConfigModule,
     ThrottlerModule.forRootAsync({
-      inject: [AppConfigService],
-      useFactory: (config: AppConfigService) => ({
+      inject: [AppConfigService, Reflector],
+      useFactory: (config: AppConfigService, reflector: Reflector) => ({
         throttlers: [
           {
             ttl: config.throttleTtlMs,
-            limit: config.throttleLimit,
+            limit: (context: ExecutionContext) => {
+              const routeCap = reflector.getAllAndOverride<number>(ROUTE_THROTTLE_LIMIT_KEY, [
+                context.getHandler(),
+                context.getClass(),
+              ]);
+              return routeCap ? Math.min(config.throttleLimit, routeCap) : config.throttleLimit;
+            },
           },
         ],
       }),

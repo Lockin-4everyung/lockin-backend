@@ -2,8 +2,8 @@ import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiResponse, ApiTags } from '@nestjs/swagger';
 import { AuthUser } from '../auth/auth.types';
 import { CurrentUser } from '../auth/current-user.decorator';
-import { UpdateProfileDto, UserProfileDto } from '../auth/dto/auth.dto';
 import { ApiErrorDto } from '../common/api-error.dto';
+import { UpdateProfileDto, UserProfileDto } from './dto/user.dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Auth')
@@ -25,10 +25,7 @@ export class UsersController {
   @ApiOkResponse({ type: UserProfileDto })
   @ApiResponse({ status: 400, type: ApiErrorDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
-  updateMe(
-    @CurrentUser() user: AuthUser,
-    @Body() body: UpdateProfileDto,
-  ): Promise<UserProfileDto> {
+  updateMe(@CurrentUser() user: AuthUser, @Body() body: UpdateProfileDto): Promise<UserProfileDto> {
     return this.usersService.updateDisplayName(user.userId, body.displayName);
   }
 }

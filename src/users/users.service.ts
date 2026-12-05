@@ -1,8 +1,8 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { Prisma, User } from '@prisma/client';
-import { UserProfileDto } from '../auth/dto/auth.dto';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { PrismaService } from '../prisma/prisma.service';
+import { UserProfileDto } from './dto/user.dto';
 
 export function toUserProfileDto(user: User): UserProfileDto {
   return {
