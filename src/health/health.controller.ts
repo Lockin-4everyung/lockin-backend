@@ -2,35 +2,27 @@ import { Controller, Get, VERSION_NEUTRAL } from '@nestjs/common';
 import { ApiExcludeController } from '@nestjs/swagger';
 import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../auth/public.decorator';
-import { PrismaService } from '../prisma/prisma.service';
+import { HealthService, LivenessResponse, ReadinessResponse } from './health.service';
 
 @ApiExcludeController()
 @Public()
 @SkipThrottle()
 @Controller({ path: 'health', version: VERSION_NEUTRAL })
 export class HealthController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly healthService: HealthService) {}
 
   @Get()
-  async check(): Promise<{ status: string; db: string; serverNow: string }> {
-    return this.readiness();
+  check(): Promise<ReadinessResponse> {
+    return this.healthService.readiness();
   }
 
   @Get('live')
-  liveness(): { status: string; serverNow: string } {
-    return {
-      status: 'ok',
-      serverNow: new Date().toISOString(),
-    };
+  liveness(): LivenessResponse {
+    return this.healthService.liveness();
   }
 
   @Get('ready')
-  async readiness(): Promise<{ status: string; db: string; serverNow: string }> {
-    await this.prisma.$queryRaw`SELECT 1`;
-    return {
-      status: 'ok',
-      db: 'up',
-      serverNow: new Date().toISOString(),
-    };
+  readiness(): Promise<ReadinessResponse> {
+    return this.healthService.readiness();
   }
 }

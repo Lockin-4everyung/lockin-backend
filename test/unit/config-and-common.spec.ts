@@ -83,14 +83,22 @@ describe('AppConfig & validateEnv', () => {
     expect(prod.corsOrigins).toEqual([]);
     expect(prod.mailCaptureFile).toBeUndefined();
 
-    const starCors = validateEnv({
+    expect(() =>
+      validateEnv({
+        ...baseEnv,
+        NODE_ENV: 'production',
+        JWT_ACCESS_SECRET: 'a'.repeat(32),
+        INVITE_TOKEN_SECRET: 'b'.repeat(32),
+        CORS_ORIGINS: '*',
+      }),
+    ).toThrow(/CORS_ORIGINS cannot be "\*" in production/);
+
+    const devStarCors = validateEnv({
       ...baseEnv,
-      NODE_ENV: 'production',
-      JWT_ACCESS_SECRET: 'a'.repeat(32),
-      INVITE_TOKEN_SECRET: 'b'.repeat(32),
+      NODE_ENV: 'development',
       CORS_ORIGINS: '*',
     });
-    expect(starCors.corsOrigins).toBe(true);
+    expect(devStarCors.corsOrigins).toBe(true);
   });
 
   it('rejects invalid numeric or enum env values', () => {

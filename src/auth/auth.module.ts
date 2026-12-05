@@ -9,6 +9,6 @@ import { AuthService } from './auth.service';
   imports: [JwtModule.register({}), MailModule],
   controllers: [AuthController],
   providers: [AuthService, AuthGuard],
-  exports: [AuthGuard, JwtModule],
+  exports: [AuthGuard],
 })
 export class AuthModule {}

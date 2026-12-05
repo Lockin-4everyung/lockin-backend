@@ -81,12 +81,14 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     throw new Error('DATABASE_URL is required');
   }
 
-  const rawJwtSecret = typeof raw.JWT_ACCESS_SECRET === 'string' ? raw.JWT_ACCESS_SECRET.trim() : '';
+  const rawJwtSecret =
+    typeof raw.JWT_ACCESS_SECRET === 'string' ? raw.JWT_ACCESS_SECRET.trim() : '';
   const jwtAccessSecret = isProd
     ? assertStrongProductionSecret(rawJwtSecret, 'JWT_ACCESS_SECRET')
     : rawJwtSecret || DEV_FALLBACK_SECRET;
 
-  const rawInviteSecret = typeof raw.INVITE_TOKEN_SECRET === 'string' ? raw.INVITE_TOKEN_SECRET.trim() : '';
+  const rawInviteSecret =
+    typeof raw.INVITE_TOKEN_SECRET === 'string' ? raw.INVITE_TOKEN_SECRET.trim() : '';
   const inviteTokenSecret = isProd
     ? assertStrongProductionSecret(rawInviteSecret, 'INVITE_TOKEN_SECRET')
     : rawInviteSecret || jwtAccessSecret;
@@ -96,8 +98,10 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     'lockin://invite'
   ).replace(/\/+$/, '');
 
-  const smtpHost = typeof raw.SMTP_HOST === 'string' && raw.SMTP_HOST.trim() ? raw.SMTP_HOST.trim() : undefined;
-  const smtpUser = typeof raw.SMTP_USER === 'string' && raw.SMTP_USER.trim() ? raw.SMTP_USER.trim() : undefined;
+  const smtpHost =
+    typeof raw.SMTP_HOST === 'string' && raw.SMTP_HOST.trim() ? raw.SMTP_HOST.trim() : undefined;
+  const smtpUser =
+    typeof raw.SMTP_USER === 'string' && raw.SMTP_USER.trim() ? raw.SMTP_USER.trim() : undefined;
   const smtpPass = typeof raw.SMTP_PASS === 'string' ? raw.SMTP_PASS : undefined;
   const mailCaptureFile =
     !isProd && typeof raw.MAIL_CAPTURE_FILE === 'string' && raw.MAIL_CAPTURE_FILE.trim()
@@ -105,6 +109,9 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
       : undefined;
 
   const rawCors = typeof raw.CORS_ORIGINS === 'string' ? raw.CORS_ORIGINS.trim() : '';
+  if (isProd && rawCors === '*') {
+    throw new Error('CORS_ORIGINS cannot be "*" in production when credentials are enabled');
+  }
   const corsOrigins: string[] | true =
     rawCors === ''
       ? isProd
@@ -129,12 +136,21 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     port: parsePort(raw.PORT),
     databaseUrl,
     jwtAccessSecret,
-    jwtAccessTtlSeconds: parsePositiveInt(raw.JWT_ACCESS_TTL_SECONDS, 900, 'JWT_ACCESS_TTL_SECONDS'),
-    jwtRefreshTtlSeconds: parsePositiveInt(raw.JWT_REFRESH_TTL_SECONDS, 2592000, 'JWT_REFRESH_TTL_SECONDS'),
+    jwtAccessTtlSeconds: parsePositiveInt(
+      raw.JWT_ACCESS_TTL_SECONDS,
+      900,
+      'JWT_ACCESS_TTL_SECONDS',
+    ),
+    jwtRefreshTtlSeconds: parsePositiveInt(
+      raw.JWT_REFRESH_TTL_SECONDS,
+      2592000,
+      'JWT_REFRESH_TTL_SECONDS',
+    ),
     inviteTokenSecret,
     inviteLinkBaseUrl,
     mailFrom:
-      (typeof raw.MAIL_FROM === 'string' && raw.MAIL_FROM.trim()) || 'LockIn <no-reply@lockin.local>',
+      (typeof raw.MAIL_FROM === 'string' && raw.MAIL_FROM.trim()) ||
+      'LockIn <no-reply@lockin.local>',
     smtpHost,
     smtpPort: parsePositiveInt(raw.SMTP_PORT, 587, 'SMTP_PORT'),
     smtpUser,

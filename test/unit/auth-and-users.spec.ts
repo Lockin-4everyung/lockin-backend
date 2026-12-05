@@ -7,6 +7,7 @@ import { AuthGuard } from '../../src/auth/auth.guard';
 import { AuthService } from '../../src/auth/auth.service';
 import { AppConfigService } from '../../src/config/app-config.service';
 import { HealthController } from '../../src/health/health.controller';
+import { HealthService } from '../../src/health/health.service';
 import { MailOutboxService } from '../../src/mail/mail-outbox.service';
 import { MailTemplateService } from '../../src/mail/mail-template.service';
 import { PrismaService } from '../../src/prisma/prisma.service';
@@ -255,11 +256,24 @@ describe('UsersService & HealthController', () => {
     await expect(svc.updateDisplayName('missing', 'X')).rejects.toMatchObject({ status: 401 });
   });
 
-  it('reports liveness and readiness in HealthController', async () => {
-    const prisma = { $queryRaw: jest.fn().mockResolvedValue([{ '?column?': 1 }]) } as unknown as PrismaService;
-    const ctrl = new HealthController(prisma);
+  it('reports liveness, readiness, DB outage 503, and shutdown 503 in HealthService/Controller', async () => {
+    const prisma = {
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValueOnce([{ '?column?': 1 }])
+        .mockRejectedValueOnce(new Error('connection refused')),
+    } as unknown as PrismaService;
+    const healthService = new HealthService(prisma);
+    const ctrl = new HealthController(healthService);
+
     expect(ctrl.liveness().status).toBe('ok');
     expect((await ctrl.check()).db).toBe('up');
     expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+
+    await expect(ctrl.readiness()).rejects.toMatchObject({ status: HttpStatus.SERVICE_UNAVAILABLE });
+
+    healthService.beforeApplicationShutdown();
+    await expect(ctrl.readiness()).rejects.toMatchObject({ status: HttpStatus.SERVICE_UNAVAILABLE });
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(2);
   });
 });
