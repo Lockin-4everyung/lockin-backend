@@ -1,22 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { CheckInSummaryDto, OutcomeSummaryDto } from '../../participation/dto/participation.dto';
+
+export { CheckInSummaryDto, OutcomeSummaryDto };
 
 export type EffectiveCommitmentStatusDto = 'scheduled' | 'active' | 'ended' | 'cancelled';
-
-export class CheckInSummaryDto {
-  @ApiProperty({ format: 'date-time' })
-  confirmedAt!: string;
-
-  @ApiProperty({ enum: ['on_time', 'late'] })
-  classification!: 'on_time' | 'late';
-}
-
-export class OutcomeSummaryDto {
-  @ApiProperty({ enum: ['completed', 'left_early'] })
-  value!: 'completed' | 'left_early';
-
-  @ApiProperty({ format: 'date-time' })
-  reportedAt!: string;
-}
 
 export class RosterMemberDto {
   @ApiProperty({ format: 'uuid' })
@@ -118,7 +105,8 @@ export class CommitmentDetailDto {
 
   @ApiPropertyOptional({
     nullable: true,
-    description: 'Shared invite link visible only to the creator while session is active before start.',
+    description:
+      'Shared invite link visible only to the creator while session is active before start.',
   })
   inviteUrl?: string | null;
 }

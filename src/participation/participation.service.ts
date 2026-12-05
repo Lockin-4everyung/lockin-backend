@@ -5,7 +5,7 @@ import { lockCommitment } from '../common/commitment-lock';
 import { domainError, ErrorCode } from '../common/error-codes';
 import { IdempotencyService } from '../common/idempotency.service';
 import { classifyCheckInTime } from '../common/time';
-import { PrismaService } from '../prisma/prisma.service';
+import { CheckInSummaryDto, OutcomeSummaryDto } from './dto/participation.dto';
 
 const notFound = () =>
   domainError(HttpStatus.NOT_FOUND, ErrorCode.NotFound, 'Commitment not found');
@@ -14,10 +14,7 @@ const windowClosed = (message: string) =>
 
 @Injectable()
 export class ParticipationService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly commands: IdempotencyService,
-  ) {}
+  constructor(private readonly commands: IdempotencyService) {}
 
   private async participant(tx: Prisma.TransactionClient, actor: AuthUser, id: string) {
     await lockCommitment(tx, id);
@@ -36,7 +33,7 @@ export class ParticipationService {
     return member;
   }
 
-  async checkIn(actor: AuthUser, id: string, requestId?: string) {
+  async checkIn(actor: AuthUser, id: string, requestId?: string): Promise<CheckInSummaryDto> {
     const { body } = await this.commands.execute({
       actorId: actor.userId,
       requestId,
@@ -59,8 +56,9 @@ export class ParticipationService {
           member.commitment.endsAt,
           now,
         );
-        if (!classification)
+        if (!classification) {
           throw windowClosed('Check-in is allowed from five minutes before start until end');
+        }
         const saved = await tx.checkIn.create({
           data: { membershipId: member.id, confirmedAt: now, classification },
         });
@@ -70,10 +68,15 @@ export class ParticipationService {
         };
       },
     });
-    return body;
+    return body as CheckInSummaryDto;
   }
 
-  async reportOutcome(actor: AuthUser, id: string, value: OutcomeValue, requestId?: string) {
+  async reportOutcome(
+    actor: AuthUser,
+    id: string,
+    value: OutcomeValue,
+    requestId?: string,
+  ): Promise<OutcomeSummaryDto> {
     const { body } = await this.commands.execute({
       actorId: actor.userId,
       requestId,
@@ -109,6 +112,6 @@ export class ParticipationService {
         return { value: saved.value, reportedAt: saved.reportedAt.toISOString() };
       },
     });
-    return body;
+    return body as OutcomeSummaryDto;
   }
 }

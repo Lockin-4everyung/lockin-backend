@@ -7,6 +7,7 @@ import { AuthUser } from '../../src/auth/auth.types';
 import { IdempotencyService } from '../../src/common/idempotency.service';
 import { TokenCryptoService } from '../../src/common/token-crypto.service';
 import { AppConfigService } from '../../src/config/app-config.service';
+import { InvitationsRepository, MAX_PENDING_INVITATIONS } from '../../src/invitations/invitations.repository';
 import { InvitationsService } from '../../src/invitations/invitations.service';
 import { MailOutboxService } from '../../src/mail/mail-outbox.service';
 import { MailTemplateService } from '../../src/mail/mail-template.service';
@@ -38,10 +39,10 @@ describe('InvitationsService', () => {
       inviteLink: { findUnique: jest.fn() },
       invitation: { findFirst: jest.fn(), update: jest.fn().mockResolvedValue({}) },
       membership: { update: jest.fn().mockResolvedValue({}) },
+      commitment: { findUnique: jest.fn() },
     };
 
     const prisma = {
-      lockCommitment: jest.fn().mockResolvedValue(undefined),
       invitation: {
         findMany: jest.fn().mockResolvedValue([
           {
@@ -58,23 +59,36 @@ describe('InvitationsService', () => {
         ]),
         findFirst: jest.fn(),
       },
-      $transaction: jest.fn(async (cb) => cb(tx)),
     } as unknown as PrismaService;
+    const repository = new InvitationsRepository(prisma);
 
     const commands = {
-      execute: jest.fn(async ({ handler }) => ({ statusCode: 200, body: await handler(tx, new Date()), replayed: false })),
+      execute: jest.fn(async ({ handler }) => ({
+        statusCode: 200,
+        body: await handler(tx, new Date()),
+        replayed: false,
+      })),
     } as unknown as IdempotencyService;
     const mailOutbox = {
       enqueue: jest.fn().mockResolvedValue('mail-1'),
       dispatchAfterCommit: jest.fn().mockResolvedValue(undefined),
     } as unknown as MailOutboxService;
 
-    const service = new InvitationsService(prisma, commands, mailOutbox, new MailTemplateService(), tokenCrypto);
+    const service = new InvitationsService(
+      repository,
+      commands,
+      mailOutbox,
+      new MailTemplateService(),
+      tokenCrypto,
+    );
 
-    // listPending
+    // listPending applies bounded take
     const pending = await service.listPending(actor);
     expect(pending.items).toHaveLength(1);
     expect(pending.items[0].inviterName).toBe('LockIn member');
+    expect(prisma.invitation.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ take: MAX_PENDING_INVITATIONS }),
+    );
 
     // preview unavailable vs found
     (prisma.invitation.findFirst as jest.Mock).mockResolvedValueOnce(null);
@@ -123,10 +137,19 @@ describe('InvitationsService', () => {
       lastResentAt: null,
       commitment: { inviteLink: { encryptedToken } },
     });
-    const resent = await service.resend(creator, 'c1', 'inv-1');
+    const resent = await service.resend(creator, 'c1', 'inv-1', 'idem-resend-1');
     expect(resent).toEqual({ sent: true });
     expect(mailOutbox.enqueue).toHaveBeenCalledTimes(1);
     expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledWith(['mail-1']);
+
+    // Replayed resend skips outbox dispatch
+    (commands.execute as jest.Mock).mockResolvedValueOnce({
+      statusCode: 200,
+      body: { sent: true },
+      replayed: true,
+    });
+    expect(await service.resend(creator, 'c1', 'inv-1', 'idem-resend-1')).toEqual({ sent: true });
+    expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -134,11 +157,10 @@ describe('ParticipationService', () => {
   const actor: AuthUser = { userId: 'u1', email: 'u1@hcmut.edu.vn' };
 
   function makeService(tx: Record<string, unknown>) {
-    const prisma = { lockCommitment: jest.fn().mockResolvedValue(undefined) } as unknown as PrismaService;
     const commands = {
       execute: jest.fn(async ({ handler }) => ({ statusCode: 200, body: await handler(tx, new Date()), replayed: false })),
     } as unknown as IdempotencyService;
-    return new ParticipationService(prisma, commands);
+    return new ParticipationService(commands);
   }
 
   it('handles check-in window validation, idempotency, and cancelled/missing guards', async () => {

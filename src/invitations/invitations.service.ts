@@ -7,13 +7,13 @@ import { IdempotencyService } from '../common/idempotency.service';
 import { TokenCryptoService } from '../common/token-crypto.service';
 import { MailOutboxService } from '../mail/mail-outbox.service';
 import { MailTemplateService } from '../mail/mail-template.service';
-import { PrismaService } from '../prisma/prisma.service';
 import {
   InvitationPreviewDto,
   PendingInvitationsDto,
   ResendInvitationResponseDto,
   RespondInvitationResponseDto,
 } from './dto/invitation.dto';
+import { InvitationsRepository } from './invitations.repository';
 
 const unavailable = () =>
   domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
@@ -22,7 +22,7 @@ const cooldownMs = 60_000;
 @Injectable()
 export class InvitationsService {
   constructor(
-    private readonly prisma: PrismaService,
+    private readonly repository: InvitationsRepository,
     private readonly commands: IdempotencyService,
     private readonly mailOutbox: MailOutboxService,
     private readonly mailTemplates: MailTemplateService,
@@ -31,29 +31,7 @@ export class InvitationsService {
 
   async listPending(actor: AuthUser): Promise<PendingInvitationsDto> {
     const now = new Date();
-    const slots = await this.prisma.invitation.findMany({
-      where: {
-        targetEmail: actor.email,
-        revokedAt: null,
-        expiresAt: { gt: now },
-        membership: { response: 'pending' },
-        commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink: { revokedAt: null } },
-      },
-      orderBy: [{ commitment: { startsAt: 'asc' } }, { id: 'asc' }],
-      select: {
-        id: true,
-        expiresAt: true,
-        commitment: {
-          select: {
-            purpose: true,
-            startsAt: true,
-            endsAt: true,
-            displayTimezone: true,
-            creator: { select: { displayName: true } },
-          },
-        },
-      },
-    });
+    const slots = await this.repository.findPendingForEmail(actor.email, now);
     return {
       serverNow: now.toISOString(),
       items: slots.map(({ id, expiresAt, commitment }) => ({
@@ -69,28 +47,14 @@ export class InvitationsService {
     };
   }
 
-  private async lookup(db: Prisma.TransactionClient, hash: string, email: string, now: Date) {
-    const slot = await db.invitation.findFirst({
-      where: {
-        targetEmail: email,
-        revokedAt: null,
-        expiresAt: { gt: now },
-        membership: { response: 'pending' },
-        commitment: {
-          cancelledAt: null,
-          startsAt: { gt: now },
-          inviteLink: { tokenHash: hash, revokedAt: null },
-        },
-      },
-      include: { commitment: { include: { creator: { select: { displayName: true } } } } },
-    });
+  private async lookup(hash: string, email: string, now: Date, db?: Prisma.TransactionClient) {
+    const slot = await this.repository.findActiveByTokenHash(hash, email, now, db);
     if (!slot) throw unavailable();
     return slot;
   }
 
   async preview(actor: AuthUser, token: string): Promise<InvitationPreviewDto> {
     const { commitment: c } = await this.lookup(
-      this.prisma,
       this.tokenCrypto.sha256Hex(token),
       actor.email,
       new Date(),
@@ -118,35 +82,33 @@ export class InvitationsService {
       command: 'respond_invitation',
       payload: { hash, action },
       onReplayCheck: async (tx) => {
-        const link = await tx.inviteLink.findUnique({
-          where: { tokenHash: hash },
-          include: { commitment: true },
-        });
-        if (!link || link.revokedAt !== null || link.commitment.cancelledAt !== null) {
+        const link = await this.repository.findInviteLinkByHash(tx, hash, true);
+        const commitment =
+          link && 'commitment' in link ? (link.commitment as { cancelledAt: Date | null }) : null;
+        if (!link || link.revokedAt !== null || !commitment || commitment.cancelledAt !== null) {
           throw unavailable();
         }
-        const slot = await tx.invitation.findFirst({
-          where: {
-            commitmentId: link.commitmentId,
-            targetEmail: actor.email,
-            revokedAt: null,
-            membership: { userId: actor.userId },
-          },
-        });
+        const slot = await this.repository.findInvitationForReplay(
+          tx,
+          link.commitmentId,
+          actor.email,
+          actor.userId,
+        );
         if (!slot) {
           throw unavailable();
         }
       },
       handler: async (tx) => {
-        const link = await tx.inviteLink.findUnique({ where: { tokenHash: hash } });
+        const link = await this.repository.findInviteLinkByHash(tx, hash);
         if (!link) throw unavailable();
         await lockCommitment(tx, link.commitmentId);
         const now = new Date();
-        const slot = await this.lookup(tx, hash, actor.email, now);
+        const slot = await this.lookup(hash, actor.email, now, tx);
         const response = action === 'accept' ? 'accepted' : 'declined';
-        await tx.membership.update({
-          where: { id: slot.membershipId },
-          data: { response, userId: actor.userId, respondedAt: now },
+        await this.repository.updateMembershipResponse(tx, slot.membershipId, {
+          response,
+          userId: actor.userId,
+          respondedAt: now,
         });
         return { commitmentId: slot.commitmentId, response, respondedAt: now.toISOString() };
       },
@@ -158,41 +120,58 @@ export class InvitationsService {
     actor: AuthUser,
     id: string,
     invitationId: string,
+    requestId?: string,
   ): Promise<ResendInvitationResponseDto> {
-    const outboxId = await this.prisma.$transaction(async (tx) => {
-      await lockCommitment(tx, id);
-      const now = new Date();
-      const slot = await tx.invitation.findFirst({
-        where: {
-          id: invitationId,
+    let enqueuedOutboxId: string | null = null;
+
+    const { body, replayed } = await this.commands.execute({
+      actorId: actor.userId,
+      requestId,
+      command: 'resend_invitation',
+      payload: { id, invitationId },
+      onReplayCheck: async (tx) => {
+        const commitment = await this.repository.findCommitmentCreator(tx, id);
+        if (
+          !commitment ||
+          commitment.creatorId !== actor.userId ||
+          commitment.cancelledAt !== null
+        ) {
+          throw unavailable();
+        }
+      },
+      handler: async (tx) => {
+        await lockCommitment(tx, id);
+        const now = new Date();
+        const slot = await this.repository.findResendableSlot(tx, {
           commitmentId: id,
-          expiresAt: { gt: now },
-          revokedAt: null,
-          membership: { response: 'pending' },
-          commitment: {
-            creatorId: actor.userId,
-            cancelledAt: null,
-            startsAt: { gt: now },
-            inviteLink: { revokedAt: null, encryptedToken: { not: null } },
-          },
-        },
-        include: { commitment: { include: { inviteLink: true } } },
-      });
-      const encrypted = slot?.commitment.inviteLink?.encryptedToken;
-      if (!slot || !encrypted) throw unavailable();
-      const last = slot.lastResentAt ?? slot.emailSentAt;
-      if (last && now.getTime() - last.getTime() < cooldownMs) {
-        throw domainError(
-          HttpStatus.CONFLICT,
-          ErrorCode.CooldownActive,
-          'Please wait before resending',
+          invitationId,
+          creatorId: actor.userId,
+          now,
+        });
+        const encrypted = slot?.commitment.inviteLink?.encryptedToken;
+        if (!slot || !encrypted) throw unavailable();
+        const last = slot.lastResentAt ?? slot.emailSentAt;
+        if (last && now.getTime() - last.getTime() < cooldownMs) {
+          throw domainError(
+            HttpStatus.CONFLICT,
+            ErrorCode.CooldownActive,
+            'Please wait before resending',
+          );
+        }
+        const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
+        await this.repository.markResent(tx, invitationId, now);
+        enqueuedOutboxId = await this.mailOutbox.enqueue(
+          tx,
+          this.mailTemplates.inviteReminder(slot.targetEmail, url),
         );
-      }
-      const url = this.tokenCrypto.buildInviteUrl(this.tokenCrypto.decryptInviteToken(encrypted));
-      await tx.invitation.update({ where: { id: invitationId }, data: { lastResentAt: now } });
-      return this.mailOutbox.enqueue(tx, this.mailTemplates.inviteReminder(slot.targetEmail, url));
+        return { sent: true as const };
+      },
     });
-    await this.mailOutbox.dispatchAfterCommit([outboxId]);
-    return { sent: true };
+
+    if (!replayed && enqueuedOutboxId) {
+      await this.mailOutbox.dispatchAfterCommit([enqueuedOutboxId]);
+    }
+
+    return body as ResendInvitationResponseDto;
   }
 }

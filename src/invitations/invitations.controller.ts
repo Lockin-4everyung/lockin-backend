@@ -25,7 +25,10 @@ import {
 } from './dto/invitation.dto';
 import { InvitationsService } from './invitations.service';
 
-const inviteUuidPipe = new ParseUuidOrNotFoundPipe(ErrorCode.InviteUnavailable, 'Invitation unavailable');
+const inviteUuidPipe = new ParseUuidOrNotFoundPipe(
+  ErrorCode.InviteUnavailable,
+  'Invitation unavailable',
+);
 
 @ApiTags('Invitations')
 @ApiBearerAuth()
@@ -63,7 +66,11 @@ export class InvitationsController {
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Accept or decline an invitation by token' })
   @ApiParam({ name: 'token', description: 'Shared invite link token' })
-  @ApiHeader({ name: 'Idempotency-Key', required: false, description: 'Client request ID for safe retries' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client request ID for safe retries',
+  })
   @ApiOkResponse({ type: RespondInvitationResponseDto })
   @ApiResponse({ status: 400, type: ApiErrorDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
@@ -80,9 +87,16 @@ export class InvitationsController {
 
   @Post('commitments/:id/invitations/:invitationId/resend')
   @HttpCode(HttpStatus.OK)
-  @ApiOperation({ summary: 'Resend an invitation email after the 60-second cooldown (Creator only)' })
+  @ApiOperation({
+    summary: 'Resend an invitation email after the 60-second cooldown (Creator only)',
+  })
   @ApiParam({ name: 'id', description: 'Commitment UUID' })
   @ApiParam({ name: 'invitationId', description: 'Invitation UUID' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client request ID for safe retries',
+  })
   @ApiOkResponse({ type: ResendInvitationResponseDto })
   @ApiResponse({ status: 401, type: ApiErrorDto })
   @ApiResponse({ status: 404, type: ApiErrorDto })
@@ -91,7 +105,8 @@ export class InvitationsController {
     @CurrentUser() actor: AuthUser,
     @Param('id', inviteUuidPipe) id: string,
     @Param('invitationId', inviteUuidPipe) invitationId: string,
+    @IdempotencyKey() key?: string,
   ): Promise<ResendInvitationResponseDto> {
-    return this.invitations.resend(actor, id, invitationId);
+    return this.invitations.resend(actor, id, invitationId, key);
   }
 }
