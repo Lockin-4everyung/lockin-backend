@@ -1,0 +1,389 @@
+import { HttpStatus } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import * as path from 'node:path';
+import { AuthUser } from '../../src/auth/auth.types';
+import { IdempotencyService } from '../../src/common/idempotency.service';
+import { TokenCryptoService } from '../../src/common/token-crypto.service';
+import { AppConfigService } from '../../src/config/app-config.service';
+import { InvitationsService } from '../../src/invitations/invitations.service';
+import { MailOutboxService } from '../../src/mail/mail-outbox.service';
+import { MailTemplateService } from '../../src/mail/mail-template.service';
+import { MAIL_TRANSPORT } from '../../src/mail/mail-transport.interface';
+import { MailService } from '../../src/mail/mail.service';
+import { CompositeMailTransport } from '../../src/mail/transports/composite-mail.transport';
+import { DevLogMailTransport } from '../../src/mail/transports/dev-log-mail.transport';
+import { FileCaptureMailTransport } from '../../src/mail/transports/file-capture-mail.transport';
+import { ParticipationService } from '../../src/participation/participation.service';
+import { PrismaService } from '../../src/prisma/prisma.service';
+
+const tokenCrypto = new TokenCryptoService({
+  inviteTokenSecret: 'unit-test-secret-key-at-least-32-chars!!',
+  inviteLinkBaseUrl: 'lockin://invite',
+} as AppConfigService);
+
+describe('InvitationsService', () => {
+  const actor: AuthUser = { userId: 'u2', email: 'friend@hcmut.edu.vn' };
+  const creator: AuthUser = { userId: 'u1', email: 'creator@hcmut.edu.vn' };
+
+  it('lists pending invitations, previews by token, responds, and resends with cooldown', async () => {
+    const startsAt = new Date(Date.now() + 3_600_000);
+    const endsAt = new Date(Date.now() + 7_200_000);
+    const rawToken = tokenCrypto.generateInviteToken();
+    const encryptedToken = tokenCrypto.encryptInviteToken(rawToken);
+
+    const tx = {
+      inviteLink: { findUnique: jest.fn() },
+      invitation: { findFirst: jest.fn(), update: jest.fn().mockResolvedValue({}) },
+      membership: { update: jest.fn().mockResolvedValue({}) },
+    };
+
+    const prisma = {
+      lockCommitment: jest.fn().mockResolvedValue(undefined),
+      invitation: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            id: 'inv-1',
+            expiresAt: startsAt,
+            commitment: {
+              purpose: 'Study DB',
+              startsAt,
+              endsAt,
+              displayTimezone: 'Asia/Ho_Chi_Minh',
+              creator: { displayName: null },
+            },
+          },
+        ]),
+        findFirst: jest.fn(),
+      },
+      $transaction: jest.fn(async (cb) => cb(tx)),
+    } as unknown as PrismaService;
+
+    const commands = {
+      execute: jest.fn(async ({ handler }) => ({ statusCode: 200, body: await handler(tx, new Date()), replayed: false })),
+    } as unknown as IdempotencyService;
+    const mailOutbox = {
+      enqueue: jest.fn().mockResolvedValue('mail-1'),
+      dispatchAfterCommit: jest.fn().mockResolvedValue(undefined),
+    } as unknown as MailOutboxService;
+
+    const service = new InvitationsService(prisma, commands, mailOutbox, new MailTemplateService(), tokenCrypto);
+
+    // listPending
+    const pending = await service.listPending(actor);
+    expect(pending.items).toHaveLength(1);
+    expect(pending.items[0].inviterName).toBe('LockIn member');
+
+    // preview unavailable vs found
+    (prisma.invitation.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    await expect(service.preview(actor, rawToken)).rejects.toMatchObject({ status: HttpStatus.NOT_FOUND });
+
+    (prisma.invitation.findFirst as jest.Mock).mockResolvedValueOnce({
+      commitment: {
+        purpose: 'Study DB',
+        startsAt,
+        endsAt,
+        displayTimezone: 'Asia/Ho_Chi_Minh',
+        creator: { displayName: 'Minh' },
+      },
+    });
+    const preview = await service.preview(actor, rawToken);
+    expect(preview.inviterName).toBe('Minh');
+
+    // respond missing link
+    tx.inviteLink.findUnique.mockResolvedValueOnce(null);
+    await expect(service.respond(actor, rawToken, 'accept')).rejects.toMatchObject({ status: 404 });
+
+    // respond accept
+    tx.inviteLink.findUnique.mockResolvedValueOnce({ commitmentId: 'c1' });
+    tx.invitation.findFirst.mockResolvedValueOnce({ commitmentId: 'c1', membershipId: 'm2' });
+    const accepted = await service.respond(actor, rawToken, 'accept');
+    expect(accepted.response).toBe('accepted');
+    expect(tx.membership.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'm2' }, data: expect.objectContaining({ response: 'accepted' }) }),
+    );
+
+    // resend cooldown active
+    tx.invitation.findFirst.mockResolvedValueOnce({
+      id: 'inv-1',
+      targetEmail: actor.email,
+      emailSentAt: new Date(),
+      lastResentAt: null,
+      commitment: { inviteLink: { encryptedToken } },
+    });
+    await expect(service.resend(creator, 'c1', 'inv-1')).rejects.toMatchObject({ status: HttpStatus.CONFLICT });
+
+    // resend allowed after cooldown
+    tx.invitation.findFirst.mockResolvedValueOnce({
+      id: 'inv-1',
+      targetEmail: actor.email,
+      emailSentAt: new Date(Date.now() - 120_000),
+      lastResentAt: null,
+      commitment: { inviteLink: { encryptedToken } },
+    });
+    const resent = await service.resend(creator, 'c1', 'inv-1');
+    expect(resent).toEqual({ sent: true });
+    expect(mailOutbox.enqueue).toHaveBeenCalledTimes(1);
+    expect(mailOutbox.dispatchAfterCommit).toHaveBeenCalledWith(['mail-1']);
+  });
+});
+
+describe('ParticipationService', () => {
+  const actor: AuthUser = { userId: 'u1', email: 'u1@hcmut.edu.vn' };
+
+  function makeService(tx: Record<string, unknown>) {
+    const prisma = { lockCommitment: jest.fn().mockResolvedValue(undefined) } as unknown as PrismaService;
+    const commands = {
+      execute: jest.fn(async ({ handler }) => ({ statusCode: 200, body: await handler(tx, new Date()), replayed: false })),
+    } as unknown as IdempotencyService;
+    return new ParticipationService(prisma, commands);
+  }
+
+  it('handles check-in window validation, idempotency, and cancelled/missing guards', async () => {
+    const tx = {
+      membership: { findFirst: jest.fn() },
+      checkIn: { create: jest.fn() },
+    };
+    const svc = makeService(tx);
+
+    // Not found
+    tx.membership.findFirst.mockResolvedValueOnce(null);
+    await expect(svc.checkIn(actor, 'c1')).rejects.toMatchObject({ status: 404 });
+
+    // Cancelled
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: new Date(), startsAt: new Date(), endsAt: new Date() },
+      checkIn: null,
+      outcome: null,
+    });
+    await expect(svc.checkIn(actor, 'c1')).rejects.toMatchObject({ status: 409 });
+
+    // Outside window (too early)
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: {
+        cancelledAt: null,
+        startsAt: new Date(Date.now() + 3_600_000),
+        endsAt: new Date(Date.now() + 7_200_000),
+      },
+      checkIn: null,
+      outcome: null,
+    });
+    await expect(svc.checkIn(actor, 'c1')).rejects.toMatchObject({ status: 409 });
+
+    // Existing check-in returns idempotently
+    const existingTime = new Date();
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: new Date(), endsAt: new Date(Date.now() + 3_600_000) },
+      checkIn: { confirmedAt: existingTime, classification: 'on_time' },
+      outcome: null,
+    });
+    expect(await svc.checkIn(actor, 'c1')).toEqual({
+      confirmedAt: existingTime.toISOString(),
+      classification: 'on_time',
+    });
+
+    // Valid on-time check-in
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: {
+        cancelledAt: null,
+        startsAt: new Date(Date.now() + 60_000),
+        endsAt: new Date(Date.now() + 3_600_000),
+      },
+      checkIn: null,
+      outcome: null,
+    });
+    tx.checkIn.create.mockImplementationOnce(async ({ data }) => data);
+    const created = await svc.checkIn(actor, 'c1');
+    expect(created.classification).toBe('on_time');
+  });
+
+  it('enforces outcome reporting rules (check-in required, left_early vs completed, conflict)', async () => {
+    const tx = {
+      membership: { findFirst: jest.fn() },
+      outcome: { create: jest.fn() },
+    };
+    const svc = makeService(tx);
+    const now = new Date();
+
+    // Must check in first
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: new Date(Date.now() - 3_600_000), endsAt: new Date(Date.now() - 1000) },
+      checkIn: null,
+      outcome: null,
+    });
+    await expect(svc.reportOutcome(actor, 'c1', 'completed')).rejects.toMatchObject({ status: 409 });
+
+    // Conflicting repeat outcome
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: now, endsAt: now },
+      checkIn: { confirmedAt: now, classification: 'on_time' },
+      outcome: { value: 'left_early', reportedAt: now },
+    });
+    await expect(svc.reportOutcome(actor, 'c1', 'completed')).rejects.toMatchObject({ status: 409 });
+
+    // Idempotent same outcome
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: now, endsAt: now },
+      checkIn: { confirmedAt: now, classification: 'on_time' },
+      outcome: { value: 'completed', reportedAt: now },
+    });
+    expect(await svc.reportOutcome(actor, 'c1', 'completed')).toEqual({
+      value: 'completed',
+      reportedAt: now.toISOString(),
+    });
+
+    // Cannot report completed before end
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 60_000) },
+      checkIn: { confirmedAt: now, classification: 'on_time' },
+      outcome: null,
+    });
+    await expect(svc.reportOutcome(actor, 'c1', 'completed')).rejects.toMatchObject({ status: 409 });
+
+    // Can report left_early before end
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 60_000) },
+      checkIn: { confirmedAt: now, classification: 'on_time' },
+      outcome: null,
+    });
+    tx.outcome.create.mockImplementationOnce(async ({ data }) => data);
+    expect((await svc.reportOutcome(actor, 'c1', 'left_early')).value).toBe('left_early');
+
+    // Can report completed after end
+    tx.membership.findFirst.mockResolvedValueOnce({
+      id: 'm1',
+      commitment: { cancelledAt: null, startsAt: new Date(Date.now() - 3_600_000), endsAt: new Date(Date.now() - 1000) },
+      checkIn: { confirmedAt: now, classification: 'on_time' },
+      outcome: null,
+    });
+    tx.outcome.create.mockImplementationOnce(async ({ data }) => data);
+    expect((await svc.reportOutcome(actor, 'c1', 'completed')).value).toBe('completed');
+  });
+});
+
+describe('MailService, MailTemplateService, MailOutboxService & Transports', () => {
+  it('delegates to MAIL_TRANSPORT via NestJS TestingModule and renders all templates', async () => {
+    const sent: unknown[] = [];
+    const moduleRef = await Test.createTestingModule({
+      providers: [
+        MailService,
+        MailTemplateService,
+        {
+          provide: MAIL_TRANSPORT,
+          useValue: { send: async (mail: unknown) => sent.push(mail) },
+        },
+      ],
+    }).compile();
+
+    const mailService = moduleRef.get(MailService);
+    const templates = moduleRef.get(MailTemplateService);
+
+    await mailService.send(templates.otpVerification('student@hcmut.edu.vn', '654321'));
+    await mailService.send(
+      templates.studyInvite({
+        to: 'f@hcmut.edu.vn',
+        inviterLabel: 'Minh',
+        purpose: 'OS',
+        startsAt: '2026-12-01T10:00:00Z',
+        endsAt: '2026-12-01T11:00:00Z',
+        displayTimezone: 'Asia/Ho_Chi_Minh',
+        inviteUrl: 'lockin://invite/abc',
+      }),
+    );
+    await mailService.send(
+      templates.scheduleUpdated({
+        to: 'f@hcmut.edu.vn',
+        inviterLabel: 'Minh',
+        purpose: 'OS',
+        startsAt: '2026-12-01T11:00:00Z',
+        endsAt: '2026-12-01T12:00:00Z',
+        displayTimezone: 'Asia/Ho_Chi_Minh',
+      }),
+    );
+    await mailService.send(templates.inviteReminder('f@hcmut.edu.vn', 'lockin://invite/abc'));
+
+    expect(sent).toHaveLength(4);
+    await moduleRef.close();
+  });
+
+  it('enqueues, claims, delivers, retries with backoff, and marks terminal failure in MailOutboxService', async () => {
+    const prisma = {
+      $queryRaw: jest.fn(),
+      mailOutbox: { update: jest.fn().mockResolvedValue({}) },
+    } as unknown as PrismaService;
+    const mailService = { send: jest.fn() } as unknown as MailService;
+    const config = { isTest: true, smtpHost: undefined } as AppConfigService;
+
+    const outbox = new MailOutboxService(prisma, mailService, config);
+
+    const tx = { mailOutbox: { create: jest.fn().mockResolvedValue({ id: 'ob-1' }) } };
+    expect(await outbox.enqueue(tx as never, { to: 'a@b.com', subject: 'Hi', text: 'Body' })).toBe('ob-1');
+
+    // Successful targeted delivery
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([
+      { id: 'ob-1', to: 'a@b.com', subject: 'Hi', text: 'Body', html: null, attempts: 0 },
+    ]);
+    (mailService.send as jest.Mock).mockResolvedValueOnce(undefined);
+    await outbox.dispatchAfterCommit(['ob-1']);
+    expect(prisma.mailOutbox.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 'ob-1' }, data: expect.objectContaining({ status: 'sent', attempts: 1 }) }),
+    );
+
+    // Retryable failure (attempt 1 -> stays pending)
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([
+      { id: 'ob-2', to: 'a@b.com', subject: 'Hi', text: 'Body', html: null, attempts: 0 },
+    ]);
+    (mailService.send as jest.Mock).mockRejectedValueOnce(new Error('SMTP timeout'));
+    expect(await outbox.flushPending()).toBe(1);
+    expect(prisma.mailOutbox.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: 'ob-2' },
+        data: expect.objectContaining({ status: 'pending', attempts: 1 }),
+      }),
+    );
+
+    // Terminal failure (attempt 5 -> failed)
+    (prisma.$queryRaw as jest.Mock).mockResolvedValueOnce([
+      { id: 'ob-3', to: 'a@b.com', subject: 'Hi', text: 'Body', html: null, attempts: 4 },
+    ]);
+    (mailService.send as jest.Mock).mockRejectedValueOnce(new Error('Permanent bounce'));
+    expect(await outbox.flushPending()).toBe(1);
+    expect(prisma.mailOutbox.update).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: { id: 'ob-3' },
+        data: expect.objectContaining({ status: 'failed', attempts: 5 }),
+      }),
+    );
+
+    // Lifecycle init/destroy in non-test mode
+    const nonTestOutbox = new MailOutboxService(prisma, mailService, { isTest: false } as AppConfigService);
+    nonTestOutbox.onModuleInit();
+    nonTestOutbox.onModuleDestroy();
+  });
+
+  it('delivers via Composite, DevLog, and FileCapture mail transports', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'lockin-mail-test-'));
+    try {
+      const file = path.join(dir, 'out.jsonl');
+      const fileTransport = new FileCaptureMailTransport(file);
+      const devTransport = new DevLogMailTransport(false);
+      const composite = new CompositeMailTransport([fileTransport, devTransport]);
+
+      await composite.send({ to: 'a@b.com', subject: 'Code', text: '123456' });
+      const raw = await readFile(file, 'utf8');
+      expect(JSON.parse(raw.trim())).toMatchObject({ to: 'a@b.com', subject: 'Code', text: '123456' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

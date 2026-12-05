@@ -14,8 +14,9 @@
     "start": "npm run build && npm run start:prod",
     "build:watch": "tsc --watch",
     "start:prod": "node dist/main.js",
-    "test": "npm run build && npm run test:unit && npm run test:e2e",
-    "test:unit": "node --test test/unit.test.cjs",
+    "test": "npm run build && npm run test:cov && npm run test:e2e",
+    "test:unit": "jest",
+    "test:cov": "jest --coverage",
     "test:e2e": "node --test test/foundation.test.cjs test/auth.e2e.cjs test/api.e2e.cjs",
     "format:check": "prettier --check \"src/**/*.ts\""
   },
@@ -40,10 +41,13 @@
   "devDependencies": {
     "@nestjs/testing": "^11.2.12",
     "@types/compression": "^1.8.1",
+    "@types/jest": "^30.0.0",
     "@types/node": "^22.18.0",
     "@types/nodemailer": "^6.4.24",
+    "jest": "^30.5.2",
     "prettier": "^3.10.1",
     "prisma": "^6.19.3",
+    "ts-jest": "^29.4.15",
     "typescript": "~5.9.3"
   }
 }
