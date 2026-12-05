@@ -1,6 +1,10 @@
 import * as nodemailer from 'nodemailer';
 import { MailTransport, OutgoingMail } from '../mail-transport.interface';
 
+export const SMTP_CONNECTION_TIMEOUT_MS = 10_000;
+export const SMTP_GREETING_TIMEOUT_MS = 10_000;
+export const SMTP_SOCKET_TIMEOUT_MS = 15_000;
+
 export class SmtpMailTransport implements MailTransport {
   private readonly transporter: nodemailer.Transporter;
 
@@ -13,6 +17,9 @@ export class SmtpMailTransport implements MailTransport {
       port: options.port,
       secure: options.port === 465,
       auth: options.user ? { user: options.user, pass: options.pass } : undefined,
+      connectionTimeout: SMTP_CONNECTION_TIMEOUT_MS,
+      greetingTimeout: SMTP_GREETING_TIMEOUT_MS,
+      socketTimeout: SMTP_SOCKET_TIMEOUT_MS,
     });
   }
 
@@ -24,5 +31,9 @@ export class SmtpMailTransport implements MailTransport {
       text: mail.text,
       html: mail.html,
     });
+  }
+
+  close(): void {
+    this.transporter.close();
   }
 }

@@ -7,6 +7,7 @@ export interface OutgoingMail {
 
 export interface MailTransport {
   send(mail: OutgoingMail): Promise<void>;
+  close?(): Promise<void> | void;
 }
 
 export const MAIL_TRANSPORT = Symbol('MAIL_TRANSPORT');

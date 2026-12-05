@@ -8,4 +8,10 @@ export class CompositeMailTransport implements MailTransport {
       await transport.send(mail);
     }
   }
+
+  async close(): Promise<void> {
+    for (const transport of this.transports) {
+      await transport.close?.();
+    }
+  }
 }

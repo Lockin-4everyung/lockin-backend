@@ -29,7 +29,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   child.stderr.on('data', (chunk) => { output += chunk; });
   let base;
   for (let i = 0; i < 150; i++) {
-    const port = output.match(/Swagger: http:\/\/[^:]+:(\d+)\/api\/docs/)?.[1];
+    const port = output.match(/(?:Swagger|Listening on):? http:\/\/[^:]+:(\d+)/)?.[1];
     if (port) { base = `http://127.0.0.1:${port}`; break; }
     if (child.exitCode !== null) assert.fail(`Server exited: ${output}`);
     await new Promise((resolve) => setTimeout(resolve, 100));
