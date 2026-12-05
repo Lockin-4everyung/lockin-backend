@@ -9,7 +9,8 @@ import {
 import { ThrottlerException } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
-import { ErrorCode } from '../error-codes';
+import { ErrorCode, httpReasonPhrase } from '../error-codes';
+import { redactSensitiveUrl } from '../redact-url';
 
 function defaultCodeForStatus(status: number): ErrorCode {
   switch (status) {
@@ -25,6 +26,8 @@ function defaultCodeForStatus(status: number): ErrorCode {
       return ErrorCode.RequestConflict;
     case HttpStatus.TOO_MANY_REQUESTS:
       return ErrorCode.RateLimited;
+    case HttpStatus.SERVICE_UNAVAILABLE:
+      return ErrorCode.ServiceUnavailable;
     default:
       return ErrorCode.InternalError;
   }
@@ -45,7 +48,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         statusCode: HttpStatus.TOO_MANY_REQUESTS,
         code: ErrorCode.RateLimited,
         message: 'Too many requests. Please try again later.',
-        error: 'Too Many Requests',
+        error: httpReasonPhrase(HttpStatus.TOO_MANY_REQUESTS),
         ...(requestId ? { requestId } : {}),
       });
       return;
@@ -62,7 +65,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           typeof body.message === 'string' || Array.isArray(body.message)
             ? body.message
             : exception.message;
-        const error = typeof body.error === 'string' ? body.error : HttpStatus[status] ?? 'Error';
+        const error = typeof body.error === 'string' ? body.error : httpReasonPhrase(status);
 
         response.status(status).json({
           statusCode: status,
@@ -78,7 +81,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         statusCode: status,
         code: defaultCodeForStatus(status),
         message: typeof raw === 'string' ? raw : exception.message,
-        error: HttpStatus[status] ?? 'Error',
+        error: httpReasonPhrase(status),
         ...(requestId ? { requestId } : {}),
       });
       return;
@@ -90,7 +93,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
           statusCode: HttpStatus.CONFLICT,
           code: ErrorCode.RequestConflict,
           message: 'A conflicting record already exists',
-          error: 'Conflict',
+          error: httpReasonPhrase(HttpStatus.CONFLICT),
           ...(requestId ? { requestId } : {}),
         });
         return;
@@ -100,21 +103,25 @@ export class AllExceptionsFilter implements ExceptionFilter {
           statusCode: HttpStatus.NOT_FOUND,
           code: ErrorCode.NotFound,
           message: 'Resource not found',
-          error: 'Not Found',
+          error: httpReasonPhrase(HttpStatus.NOT_FOUND),
           ...(requestId ? { requestId } : {}),
         });
         return;
       }
     }
 
-    const detail = exception instanceof Error ? exception.stack ?? exception.message : String(exception);
-    this.logger.error(`[${requestId ?? '-'}] ${request.method} ${request.url} -> 500`, detail);
+    const detail =
+      exception instanceof Error ? (exception.stack ?? exception.message) : String(exception);
+    this.logger.error(
+      `[${requestId ?? '-'}] ${request.method} ${redactSensitiveUrl(request.url)} -> 500`,
+      detail,
+    );
 
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
       code: ErrorCode.InternalError,
       message: 'Internal server error',
-      error: 'Internal Server Error',
+      error: httpReasonPhrase(HttpStatus.INTERNAL_SERVER_ERROR),
       ...(requestId ? { requestId } : {}),
     });
   }
