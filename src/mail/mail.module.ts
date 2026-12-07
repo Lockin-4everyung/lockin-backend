@@ -7,6 +7,7 @@ import { MAIL_TRANSPORT, MailTransport } from './mail-transport.interface';
 import { CompositeMailTransport } from './transports/composite-mail.transport';
 import { DevLogMailTransport } from './transports/dev-log-mail.transport';
 import { FileCaptureMailTransport } from './transports/file-capture-mail.transport';
+import { MailjetHttpMailTransport } from './transports/mailjet-http-mail.transport';
 import { SmtpMailTransport } from './transports/smtp-mail.transport';
 
 @Module({
@@ -19,7 +20,14 @@ import { SmtpMailTransport } from './transports/smtp-mail.transport';
         if (config.mailCaptureFile) {
           transports.push(new FileCaptureMailTransport(config.mailCaptureFile));
         }
-        if (config.smtpHost) {
+        if (config.mailjetApiKey && config.mailjetSecretKey) {
+          transports.push(
+            new MailjetHttpMailTransport(config.mailFrom, {
+              apiKey: config.mailjetApiKey,
+              secretKey: config.mailjetSecretKey,
+            }),
+          );
+        } else if (config.smtpHost) {
           transports.push(
             new SmtpMailTransport(config.mailFrom, {
               host: config.smtpHost,

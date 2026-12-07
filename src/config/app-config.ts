@@ -10,6 +10,8 @@ export interface AppConfig {
   inviteTokenSecret: string;
   inviteLinkBaseUrl: string;
   mailFrom: string;
+  mailjetApiKey?: string;
+  mailjetSecretKey?: string;
   smtpHost?: string;
   smtpPort: number;
   smtpUser?: string;
@@ -112,6 +114,18 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     'lockin://invite'
   ).replace(/\/+$/, '');
 
+  const mailjetApiKey =
+    typeof raw.MAILJET_API_KEY === 'string' && raw.MAILJET_API_KEY.trim()
+      ? raw.MAILJET_API_KEY.trim()
+      : undefined;
+  const mailjetSecretKey =
+    typeof raw.MAILJET_SECRET_KEY === 'string' && raw.MAILJET_SECRET_KEY.trim()
+      ? raw.MAILJET_SECRET_KEY.trim()
+      : undefined;
+  if (Boolean(mailjetApiKey) !== Boolean(mailjetSecretKey)) {
+    throw new Error('MAILJET_API_KEY and MAILJET_SECRET_KEY must both be set together');
+  }
+
   const smtpHost =
     typeof raw.SMTP_HOST === 'string' && raw.SMTP_HOST.trim() ? raw.SMTP_HOST.trim() : undefined;
   const smtpUser =
@@ -168,6 +182,8 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     mailFrom:
       (typeof raw.MAIL_FROM === 'string' && raw.MAIL_FROM.trim()) ||
       'LockIn <no-reply@lockin.local>',
+    mailjetApiKey,
+    mailjetSecretKey,
     smtpHost,
     smtpPort: parsePositiveInt(raw.SMTP_PORT, 587, 'SMTP_PORT'),
     smtpUser,

@@ -75,7 +75,7 @@ export class MailOutboxService implements OnModuleInit, OnModuleDestroy {
    * awaits targeted flush of the caller's outbox IDs in local/test capture mode.
    */
   async dispatchAfterCommit(ids?: string[]): Promise<void> {
-    if (this.config.smtpHost) {
+    if (this.config.mailjetApiKey || this.config.smtpHost) {
       void this.flushPending();
       return;
     }

@@ -17,6 +17,10 @@ import { CompositeMailTransport } from '../../src/mail/transports/composite-mail
 import { DevLogMailTransport } from '../../src/mail/transports/dev-log-mail.transport';
 import { FileCaptureMailTransport } from '../../src/mail/transports/file-capture-mail.transport';
 import {
+  MailjetHttpMailTransport,
+  parseMailFrom,
+} from '../../src/mail/transports/mailjet-http-mail.transport';
+import {
   SMTP_CONNECTION_TIMEOUT_MS,
   SMTP_GREETING_TIMEOUT_MS,
   SMTP_SOCKET_TIMEOUT_MS,
@@ -455,6 +459,72 @@ describe('MailService, MailTemplateService, MailOutboxService & Transports', () 
       smtp.close();
     } finally {
       await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('delivers via MailjetHttpMailTransport over HTTPS and surfaces HTTP/API errors', async () => {
+    expect(parseMailFrom('LockIn <team@example.com>')).toEqual({
+      Email: 'team@example.com',
+      Name: 'LockIn',
+    });
+    expect(parseMailFrom('<team@example.com>')).toEqual({ Email: 'team@example.com' });
+    expect(parseMailFrom('team@example.com')).toEqual({ Email: 'team@example.com' });
+
+    const originalFetch = global.fetch;
+    const mockFetch = jest.fn();
+    global.fetch = mockFetch as unknown as typeof fetch;
+
+    try {
+      const transport = new MailjetHttpMailTransport('LockIn <sender@example.com>', {
+        apiKey: 'mj-key',
+        secretKey: 'mj-secret',
+      });
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ Messages: [{ Status: 'success' }] }),
+      });
+
+      await transport.send({
+        to: 'student@hcmut.edu.vn',
+        subject: 'OTP',
+        text: '123456',
+        html: '<p>123456</p>',
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'https://api.mailjet.com/v3.1/send',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            Authorization: `Basic ${Buffer.from('mj-key:mj-secret').toString('base64')}`,
+          }),
+        }),
+      );
+
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ ErrorMessage: 'Unauthorized' }),
+      });
+      await expect(
+        transport.send({ to: 'a@b.com', subject: 'OTP', text: '123456' }),
+      ).rejects.toThrow(/Mailjet API HTTP 401: Unauthorized/);
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          Messages: [{ Status: 'error', Errors: [{ ErrorMessage: 'Sender not verified' }] }],
+        }),
+      });
+      await expect(
+        transport.send({ to: 'a@b.com', subject: 'OTP', text: '123456' }),
+      ).rejects.toThrow(/Mailjet delivery rejected: Sender not verified/);
+    } finally {
+      global.fetch = originalFetch;
     }
   });
 });

@@ -125,7 +125,8 @@ Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
 | `JWT_ACCESS_TTL_SECONDS` | `900` (15 phút) | Thời hạn Access Token |
 | `JWT_REFRESH_TTL_SECONDS` | `2592000` (30 ngày) | Thời hạn Refresh Token |
 | `INVITE_LINK_BASE_URL` | `lockin://invite` | Base URL deep link mời tham gia |
-| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Rỗng | Cấu hình SMTP thật khi cần gửi mail |
+| `MAILJET_API_KEY` / `MAILJET_SECRET_KEY` | Rỗng | Gửi email qua Mailjet Send API v3.1 (HTTPS 443 — khuyên dùng trên Render Free vì chặn cổng SMTP) |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Rỗng | Cấu hình SMTP thật (dùng khi không đặt Mailjet API) |
 | `MAIL_CAPTURE_FILE` | Rỗng | Chỉ hoạt động ở non-production; ghi mail ra JSONL để dev/test |
 | `CORS_ORIGINS` | `*` ở dev, đóng ở prod | Danh sách origin cách nhau bằng dấu phẩy ở production |
 | `ENABLE_SWAGGER` | `true` ở dev, `false` ở prod | Bật/tắt `/api/docs` |
@@ -188,6 +189,6 @@ npm test
 - Suite E2E khởi chạy server HTTP thật trên cổng ngẫu nhiên (`PORT=0`), dùng `MAIL_CAPTURE_FILE` tạm trong `/tmp` và ghi dữ liệu test vào PostgreSQL. Nếu bạn có cấu hình `SMTP_HOST` trong `.env`, hãy đặt `SMTP_HOST=""` khi chạy test.
 - **CI/CD (`.github/workflows/ci.yml`)**: Tự động chạy trên mọi PR và push vào `main`: `format:check` → `build` → `prisma:deploy` (PostgreSQL 17 service container) → `test:cov` (upload coverage artifact + job summary) → `test:e2e`. Khi push vào `main` pass toàn bộ test, job `deploy` sẽ kích hoạt `RENDER_DEPLOY_HOOK_URL` (nếu đã cấu hình trong GitHub Secrets).
 - **Deploy production**: `AppConfigModule` sẽ từ chối khởi động (fail-fast) nếu thiếu `DATABASE_URL`, `JWT_ACCESS_SECRET` hoặc `INVITE_TOKEN_SECRET` (hoặc secret < 32 ký tự / dùng giá trị mẫu). Xem cấu hình triển khai mẫu tại [`render.yaml`](./render.yaml) và [`Dockerfile`](./Dockerfile).
-  - **Bắt buộc cấu hình SMTP thật (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`)** trên production để người dùng ngoài nhận được email OTP và lời mời.
+  - **Bắt buộc cấu hình dịch vụ gửi email thật** trên production: dùng **Mailjet HTTPS API (`MAILJET_API_KEY`, `MAILJET_SECRET_KEY`, `MAIL_FROM`)** trên Render Free (vì Render Free chặn cổng SMTP 25/465/587), hoặc dùng `SMTP_*` trên VPS/paid plan.
   - Cấu hình `SENTRY_DSN` để theo dõi lỗi 5xx; mọi URL chứa invite token đều được che (`[REDACTED]`) trước khi log hoặc gửi lên Sentry.
   - Nếu chạy trên free-tier (vd Render Free), có thể ping định kỳ `GET /health/live` (không truy vấn DB) để hạn chế cold start trong giai đoạn đánh giá/demo.
