@@ -5,6 +5,7 @@ import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { configureApp } from './app.setup';
+import { initSentry } from './common/sentry';
 import { AppConfigService } from './config/app-config.service';
 
 async function bootstrap(): Promise<void> {
@@ -20,6 +21,16 @@ async function bootstrap(): Promise<void> {
       : {}),
   });
   const appConfig = app.get(AppConfigService);
+
+  if (
+    initSentry({
+      dsn: appConfig.sentryDsn,
+      environment: appConfig.nodeEnv,
+      tracesSampleRate: appConfig.sentryTracesSampleRate,
+    })
+  ) {
+    Logger.log(`Sentry enabled (${appConfig.nodeEnv})`, 'Bootstrap');
+  }
 
   configureApp(app, appConfig);
 

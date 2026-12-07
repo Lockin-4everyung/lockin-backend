@@ -19,6 +19,9 @@ export interface AppConfig {
   enableSwagger: boolean;
   throttleTtlMs: number;
   throttleLimit: number;
+  mailOutboxPollIntervalMs: number;
+  sentryDsn?: string;
+  sentryTracesSampleRate: number;
 }
 
 const DEV_FALLBACK_SECRET = 'lockin-local-dev-access-secret-key-2026';
@@ -32,6 +35,17 @@ function parsePositiveInt(raw: unknown, fallback: number, name: string): number 
   const value = Number(raw);
   if (!Number.isInteger(value) || value <= 0) {
     throw new Error(`${name} must be a positive integer`);
+  }
+  return value;
+}
+
+function parseSampleRate(raw: unknown, fallback: number, name: string): number {
+  if (raw === undefined || raw === null || raw === '') {
+    return fallback;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${name} must be a number between 0 and 1`);
   }
   return value;
 }
@@ -129,6 +143,9 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
       ? raw.ENABLE_SWAGGER.trim().toLowerCase() === 'true'
       : !isProd;
 
+  const sentryDsn =
+    typeof raw.SENTRY_DSN === 'string' && raw.SENTRY_DSN.trim() ? raw.SENTRY_DSN.trim() : undefined;
+
   const defaultThrottleLimit = nodeEnv === 'test' ? 1000 : 120;
 
   return {
@@ -160,5 +177,16 @@ export function validateEnv(raw: Record<string, unknown>): AppConfig {
     enableSwagger,
     throttleTtlMs: parsePositiveInt(raw.THROTTLE_TTL_MS, 60_000, 'THROTTLE_TTL_MS'),
     throttleLimit: parsePositiveInt(raw.THROTTLE_LIMIT, defaultThrottleLimit, 'THROTTLE_LIMIT'),
+    mailOutboxPollIntervalMs: parsePositiveInt(
+      raw.MAIL_OUTBOX_POLL_INTERVAL_MS,
+      5_000,
+      'MAIL_OUTBOX_POLL_INTERVAL_MS',
+    ),
+    sentryDsn,
+    sentryTracesSampleRate: parseSampleRate(
+      raw.SENTRY_TRACES_SAMPLE_RATE,
+      isProd ? 0.2 : 0,
+      'SENTRY_TRACES_SAMPLE_RATE',
+    ),
   };
 }

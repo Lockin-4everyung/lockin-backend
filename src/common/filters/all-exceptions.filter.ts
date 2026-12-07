@@ -11,6 +11,7 @@ import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 import { ErrorCode, httpReasonPhrase } from '../error-codes';
 import { redactSensitiveUrl } from '../redact-url';
+import { captureServerException } from '../sentry';
 
 function defaultCodeForStatus(status: number): ErrorCode {
   switch (status) {
@@ -112,10 +113,13 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     const detail =
       exception instanceof Error ? (exception.stack ?? exception.message) : String(exception);
-    this.logger.error(
-      `[${requestId ?? '-'}] ${request.method} ${redactSensitiveUrl(request.url)} -> 500`,
-      detail,
-    );
+    const safeUrl = redactSensitiveUrl(request.url);
+    this.logger.error(`[${requestId ?? '-'}] ${request.method} ${safeUrl} -> 500`, detail);
+    captureServerException(exception, {
+      requestId,
+      method: request.method,
+      url: safeUrl,
+    });
 
     response.status(HttpStatus.INTERNAL_SERVER_ERROR).json({
       statusCode: HttpStatus.INTERNAL_SERVER_ERROR,

@@ -25,7 +25,10 @@ export class ScheduleQueryDto {
   @IsIn(['completed', 'left_early', 'unconfirmed', 'not_confirmed'])
   filter?: 'completed' | 'left_early' | 'unconfirmed' | 'not_confirmed';
 
-  @ApiPropertyOptional({ format: 'uuid', description: 'Opaque cursor (commitment ID) for pagination' })
+  @ApiPropertyOptional({
+    format: 'uuid',
+    description: 'Opaque cursor (commitment ID) for pagination',
+  })
   @IsOptional()
   @IsUUID()
   cursor?: string;

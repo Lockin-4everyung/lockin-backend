@@ -41,7 +41,11 @@ export function getOnTimeDeadline(startsAt: Date): Date {
 /**
  * Creator can edit or cancel strictly before check-in opens (startsAt - 5 minutes).
  */
-export function isBeforeModifyCutoff(startsAt: Date, cancelledAt: Date | null, tServer: Date): boolean {
+export function isBeforeModifyCutoff(
+  startsAt: Date,
+  cancelledAt: Date | null,
+  tServer: Date,
+): boolean {
   if (cancelledAt !== null) {
     return false;
   }

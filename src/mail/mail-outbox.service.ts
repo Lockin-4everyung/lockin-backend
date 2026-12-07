@@ -5,7 +5,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MailService, OutgoingMail } from './mail.service';
 
 const MAX_OUTBOX_ATTEMPTS = 5;
-const POLL_INTERVAL_MS = 5_000;
+const DEFAULT_POLL_INTERVAL_MS = 5_000;
 // Lease (120s) safely exceeds worst-case sequential batch send time (5 * 15s SMTP socket timeout).
 const CLAIM_LEASE_MS = 120_000;
 const BATCH_SIZE = 5;
@@ -34,9 +34,10 @@ export class MailOutboxService implements OnModuleInit, OnModuleDestroy {
 
   onModuleInit(): void {
     if (!this.config.isTest) {
+      const pollIntervalMs = this.config.mailOutboxPollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
       this.timer = setInterval(() => {
         void this.flushPending();
-      }, POLL_INTERVAL_MS);
+      }, pollIntervalMs);
       this.timer.unref();
     }
   }
