@@ -1,0 +1,113 @@
+name: CI & Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build, Coverage & E2E Tests
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: lockin
+          POSTGRES_PASSWORD: lockin_test
+          POSTGRES_DB: lockin_test
+        ports:
+          - 5434:5432
+        options: >-
+          --health-cmd "pg_isready -U lockin -d lockin_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      NODE_ENV: test
+      DATABASE_URL: postgresql://lockin:lockin_test@127.0.0.1:5434/lockin_test?schema=public
+      JWT_ACCESS_SECRET: ci-test-jwt-access-secret-key-at-least-32-chars
+      INVITE_TOKEN_SECRET: ci-test-invite-token-secret-key-at-least-32-chars
+      SMTP_HOST: ""
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: ".node-version"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Check code formatting
+        run: npm run format:check
+
+      - name: Build application
+        run: npm run build
+
+      - name: Apply Prisma migrations
+        run: npm run prisma:deploy
+
+      - name: Run unit tests with Jest coverage (>= 70%)
+        run: npm run test:cov
+
+      - name: Publish coverage summary to job summary
+        if: always()
+        run: |
+          if [ -f coverage/coverage-summary.json ]; then
+            node -e '
+              const fs = require("node:fs");
+              const s = JSON.parse(fs.readFileSync("coverage/coverage-summary.json", "utf8")).total;
+              const lines = [
+                "### Jest Coverage Summary",
+                "",
+                "| Metric | Covered / Total | Coverage |",
+                "| --- | ---: | ---: |",
+                `| Statements | ${s.statements.covered}/${s.statements.total} | **${s.statements.pct}%** |`,
+                `| Branches | ${s.branches.covered}/${s.branches.total} | **${s.branches.pct}%** |`,
+                `| Functions | ${s.functions.covered}/${s.functions.total} | **${s.functions.pct}%** |`,
+                `| Lines | ${s.lines.covered}/${s.lines.total} | **${s.lines.pct}%** |`,
+              ];
+              fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+            '
+          fi
+
+      - name: Upload coverage report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jest-coverage-report
+          path: coverage/
+          retention-days: 14
+
+      - name: Run HTTP E2E tests against PostgreSQL
+        run: npm run test:e2e
+
+  deploy:
+    name: Trigger Production Deploy
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "RENDER_DEPLOY_HOOK_URL secret is not set; skipping hook trigger (relying on Render auto-deploy)."
+            exit 0
+          fi
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
+          echo "Triggered Render deployment successfully."

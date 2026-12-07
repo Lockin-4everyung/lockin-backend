@@ -12,6 +12,7 @@ REST API backend cho ứng dụng di động **LockIn** — nền tảng cam k�
 - **Runtime & Framework**: Node.js 22, TypeScript 5.9, NestJS 11 (`@nestjs/platform-express`)
 - **Database & ORM**: PostgreSQL 17, Prisma 6
 - **Auth & Security**: Email OTP (6 số), JWT Access Token + Opaque Refresh Token rotation (có Token Family reuse detection), `helmet`, `compression`, `@nestjs/throttler`
+- **Observability & CI/CD**: Structured JSON logging (`X-Request-Id`), Sentry error tracking (`@sentry/node`), GitHub Actions CI/CD (format, build, Jest coverage ≥ 70%, PostgreSQL E2E, Render Deploy Hook)
 - **API Docs**: OpenAPI 3 / Swagger (`/api/docs`, `/api/docs-json`)
 
 ### Kiến trúc & Design Patterns nổi bật
@@ -25,6 +26,7 @@ REST API backend cho ứng dụng di động **LockIn** — nền tảng cam k�
 ### Cấu trúc thư mục
 ```text
 lockin-backend/
+├── .github/workflows/ci.yml   # GitHub Actions CI/CD (format, build, Jest coverage, E2E, deploy hook)
 ├── prisma/
 │   ├── schema.prisma          # Data model (User, OtpChallenge, RefreshToken, Commitment, Membership, Invitation, InviteLink, CheckIn, Outcome, CommandReceipt, MailOutbox)
 │   └── migrations/            # SQL migrations
@@ -35,11 +37,12 @@ lockin-backend/
 │   ├── invitations/           # Pending inbox, preview/respond by token, resend cooldown
 │   ├── participation/         # Check-in window classification & self-report outcome
 │   ├── mail/                  # MailService, MailOutboxService, MailTemplateService, transports/
-│   ├── common/                # Error codes, AllExceptionsFilter, EtagInterceptor, RequestContextInterceptor, Pipes, Decorators, IdempotencyService, TokenCryptoService
+│   ├── common/                # Error codes, AllExceptionsFilter, Sentry, EtagInterceptor, RequestContextInterceptor, Pipes, Decorators, IdempotencyService, TokenCryptoService
 │   ├── config/                # Fail-fast env validation (@nestjs/config)
 │   ├── health/                # /health, /health/live, /health/ready
 │   └── prisma/                # PrismaService & row lock helper
-├── test/                      # Unit tests (@nestjs/testing) & HTTP E2E tests (node:test)
+├── test/                      # Unit tests (Jest + @nestjs/testing) & HTTP E2E tests (node:test)
+├── Dockerfile                 # Multi-stage production container image
 ├── docker-compose.yml         # PostgreSQL 17 local (port 5434)
 └── render.yaml                # Cấu hình deploy Render
 ```
@@ -126,6 +129,8 @@ Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
 | `CORS_ORIGINS` | `*` ở dev, đóng ở prod | Danh sách origin cách nhau bằng dấu phẩy ở production |
 | `ENABLE_SWAGGER` | `true` ở dev, `false` ở prod | Bật/tắt `/api/docs` |
 | `THROTTLE_TTL_MS` / `THROTTLE_LIMIT` | `60000` / `120` | Giới hạn rate limit theo IP |
+| `MAIL_OUTBOX_POLL_INTERVAL_MS` | `5000` (`30000` trên Render) | Chu kỳ kiểm tra retry bảng `mail_outbox` (tăng lên nếu dùng serverless DB free) |
+| `SENTRY_DSN` / `SENTRY_TRACES_SAMPLE_RATE` | Rỗng / `0.2` ở prod | Bật theo dõi lỗi 5xx và performance trên Sentry (URL đã redact token nhạy cảm) |
 
 ---
 
@@ -138,8 +143,9 @@ Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
 | `npm run build:watch` | Biên dịch TypeScript chế độ watch |
 | `npm run prisma:migrate` | Tạo và áp dụng migration mới trong quá trình phát triển |
 | `npm run prisma:deploy` | Áp dụng các migration đã commit (dùng cho local setup & CI/CD) |
-| `npm test` | Build + chạy toàn bộ Unit tests và E2E tests |
-| `npm run test:unit` | Chỉ chạy unit tests (`test/unit.test.cjs`, không cần DB) |
+| `npm test` | Build + chạy toàn bộ Unit tests (có coverage) và E2E tests |
+| `npm run test:unit` | Chỉ chạy unit tests bằng Jest (`test/unit/*.spec.ts`, không cần DB) |
+| `npm run test:cov` | Chạy Jest unit tests kèm báo cáo coverage (ngưỡng tối thiểu 70%) |
 | `npm run test:e2e` | Chạy E2E tests qua HTTP thật với PostgreSQL |
 | `npm run format:check` | Kiểm tra format code bằng Prettier |
 
@@ -179,4 +185,8 @@ npm test
 ```
 
 - Suite E2E khởi chạy server HTTP thật trên cổng ngẫu nhiên (`PORT=0`), dùng `MAIL_CAPTURE_FILE` tạm trong `/tmp` và ghi dữ liệu test vào PostgreSQL. Nếu bạn có cấu hình `SMTP_HOST` trong `.env`, hãy đặt `SMTP_HOST=""` khi chạy test.
-- **Deploy production**: `AppConfigModule` sẽ từ chối khởi động (fail-fast) nếu thiếu `DATABASE_URL`, `JWT_ACCESS_SECRET` hoặc `INVITE_TOKEN_SECRET` (hoặc secret < 32 ký tự / dùng giá trị mẫu). Xem cấu hình mẫu tại [`render.yaml`](./render.yaml).
+- **CI/CD (`.github/workflows/ci.yml`)**: Tự động chạy trên mọi PR và push vào `main`: `format:check` → `build` → `prisma:deploy` (PostgreSQL 17 service container) → `test:cov` (upload coverage artifact + job summary) → `test:e2e`. Khi push vào `main` pass toàn bộ test, job `deploy` sẽ kích hoạt `RENDER_DEPLOY_HOOK_URL` (nếu đã cấu hình trong GitHub Secrets).
+- **Deploy production**: `AppConfigModule` sẽ từ chối khởi động (fail-fast) nếu thiếu `DATABASE_URL`, `JWT_ACCESS_SECRET` hoặc `INVITE_TOKEN_SECRET` (hoặc secret < 32 ký tự / dùng giá trị mẫu). Xem cấu hình triển khai mẫu tại [`render.yaml`](./render.yaml) và [`Dockerfile`](./Dockerfile).
+  - **Bắt buộc cấu hình SMTP thật (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`)** trên production để người dùng ngoài nhận được email OTP và lời mời.
+  - Cấu hình `SENTRY_DSN` để theo dõi lỗi 5xx; mọi URL chứa invite token đều được che (`[REDACTED]`) trước khi log hoặc gửi lên Sentry.
+  - Nếu chạy trên free-tier (vd Render Free), có thể ping định kỳ `GET /health/live` (không truy vấn DB) để hạn chế cold start trong giai đoạn đánh giá/demo.

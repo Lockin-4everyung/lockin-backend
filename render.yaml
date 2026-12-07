@@ -9,9 +9,31 @@ services:
     envVars:
       - key: NODE_ENV
         value: production
+      - key: ENABLE_SWAGGER
+        value: "true"
       - key: DATABASE_URL
         sync: false
       - key: JWT_ACCESS_SECRET
         generateValue: true
       - key: INVITE_TOKEN_SECRET
         generateValue: true
+      - key: INVITE_LINK_BASE_URL
+        value: lockin://invite
+      - key: CORS_ORIGINS
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: MAIL_FROM
+        sync: false
+      - key: MAIL_OUTBOX_POLL_INTERVAL_MS
+        value: "30000"
+      - key: SENTRY_DSN
+        sync: false
+      - key: SENTRY_TRACES_SAMPLE_RATE
+        value: "0.2"

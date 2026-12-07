@@ -10,6 +10,14 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { ThrottlerException } from '@nestjs/throttler';
 import { Prisma } from '@prisma/client';
+jest.mock('@sentry/node', () => ({
+  init: jest.fn(),
+  isInitialized: jest.fn(() => false),
+  withScope: jest.fn(),
+  captureException: jest.fn(),
+}));
+
+import * as Sentry from '@sentry/node';
 import { lastValueFrom, of, throwError } from 'rxjs';
 import { domainError, ErrorCode, httpReasonPhrase } from '../../src/common/error-codes';
 import { AllExceptionsFilter } from '../../src/common/filters/all-exceptions.filter';
@@ -18,6 +26,7 @@ import { computeWeakEtag, EtagInterceptor } from '../../src/common/interceptors/
 import { RequestContextInterceptor } from '../../src/common/interceptors/request-context.interceptor';
 import { ParseUuidOrNotFoundPipe } from '../../src/common/pipes/parse-uuid-or-not-found.pipe';
 import { redactSensitiveUrl } from '../../src/common/redact-url';
+import { captureServerException, initSentry } from '../../src/common/sentry';
 import {
   classifyCheckInTime,
   computeEffectiveStatus,
@@ -114,6 +123,12 @@ describe('AppConfig & validateEnv', () => {
     expect(() => validateEnv({ ...baseEnv, NODE_ENV: 'staging' })).toThrow(/NODE_ENV must be one of/);
     expect(() => validateEnv({ ...baseEnv, PORT: '70000' })).toThrow(/PORT must be an integer/);
     expect(() => validateEnv({ ...baseEnv, SMTP_PORT: '-5' })).toThrow(/SMTP_PORT must be a positive/);
+    expect(() => validateEnv({ ...baseEnv, SENTRY_TRACES_SAMPLE_RATE: '1.5' })).toThrow(
+      /SENTRY_TRACES_SAMPLE_RATE must be a number between 0 and 1/,
+    );
+    expect(() => validateEnv({ ...baseEnv, MAIL_OUTBOX_POLL_INTERVAL_MS: '0' })).toThrow(
+      /MAIL_OUTBOX_POLL_INTERVAL_MS must be a positive/,
+    );
   });
 
   it('exposes all typed getters from AppConfigService', () => {
@@ -125,6 +140,9 @@ describe('AppConfig & validateEnv', () => {
       SMTP_HOST: 'smtp.example.com',
       SMTP_USER: 'user',
       SMTP_PASS: 'pass',
+      MAIL_OUTBOX_POLL_INTERVAL_MS: '30000',
+      SENTRY_DSN: 'https://public@example.ingest.sentry.io/1',
+      SENTRY_TRACES_SAMPLE_RATE: '0.25',
     });
     const service = new AppConfigService(new ConfigService(parsed));
     expect(service.nodeEnv).toBe('production');
@@ -146,6 +164,66 @@ describe('AppConfig & validateEnv', () => {
     expect(service.enableSwagger).toBe(false);
     expect(service.throttleTtlMs).toBe(60000);
     expect(service.throttleLimit).toBe(120);
+    expect(service.mailOutboxPollIntervalMs).toBe(30000);
+    expect(service.sentryDsn).toBe('https://public@example.ingest.sentry.io/1');
+    expect(service.sentryTracesSampleRate).toBe(0.25);
+  });
+});
+
+describe('Sentry helper', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (Sentry.isInitialized as jest.Mock).mockReturnValue(false);
+  });
+
+  it('skips initialization when DSN is missing or NODE_ENV is test', () => {
+    expect(initSentry({ dsn: undefined, environment: 'production', tracesSampleRate: 0.2 })).toBe(
+      false,
+    );
+    expect(
+      initSentry({
+        dsn: 'https://public@example.ingest.sentry.io/1',
+        environment: 'test',
+        tracesSampleRate: 0.2,
+      }),
+    ).toBe(false);
+    expect(Sentry.init).not.toHaveBeenCalled();
+
+    expect(
+      initSentry({
+        dsn: 'https://public@example.ingest.sentry.io/1',
+        environment: 'production',
+        tracesSampleRate: 0.2,
+      }),
+    ).toBe(true);
+    expect(Sentry.init).toHaveBeenCalledWith({
+      dsn: 'https://public@example.ingest.sentry.io/1',
+      environment: 'production',
+      tracesSampleRate: 0.2,
+    });
+  });
+
+  it('captures server exceptions with redacted URLs only when initialized', () => {
+    const setTag = jest.fn();
+    const setExtra = jest.fn();
+    (Sentry.withScope as jest.Mock).mockImplementation((cb: (scope: unknown) => unknown) =>
+      cb({ setTag, setExtra }),
+    );
+
+    captureServerException(new Error('ignored'), { requestId: 'r1' });
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+
+    (Sentry.isInitialized as jest.Mock).mockReturnValue(true);
+    const boom = new Error('boom');
+    captureServerException(boom, {
+      requestId: 'r2',
+      method: 'POST',
+      url: '/api/v1/invitations/by-token/secret-token/respond',
+    });
+    expect(setTag).toHaveBeenCalledWith('requestId', 'r2');
+    expect(setTag).toHaveBeenCalledWith('http.method', 'POST');
+    expect(setExtra).toHaveBeenCalledWith('url', '/api/v1/invitations/by-token/[REDACTED]/respond');
+    expect(Sentry.captureException).toHaveBeenCalledWith(boom);
   });
 });
 

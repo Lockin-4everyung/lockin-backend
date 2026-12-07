@@ -81,4 +81,16 @@ export class AppConfigService {
   get throttleLimit(): number {
     return this.config.get('throttleLimit', { infer: true });
   }
+
+  get mailOutboxPollIntervalMs(): number {
+    return this.config.get('mailOutboxPollIntervalMs', { infer: true });
+  }
+
+  get sentryDsn(): string | undefined {
+    return this.config.get('sentryDsn', { infer: true });
+  }
+
+  get sentryTracesSampleRate(): number {
+    return this.config.get('sentryTracesSampleRate', { infer: true });
+  }
 }
