@@ -129,6 +129,9 @@ describe('AppConfig & validateEnv', () => {
     expect(() => validateEnv({ ...baseEnv, MAIL_OUTBOX_POLL_INTERVAL_MS: '0' })).toThrow(
       /MAIL_OUTBOX_POLL_INTERVAL_MS must be a positive/,
     );
+    expect(() => validateEnv({ ...baseEnv, MAILJET_API_KEY: 'only-key' })).toThrow(
+      /MAILJET_API_KEY and MAILJET_SECRET_KEY must both be set together/,
+    );
   });
 
   it('exposes all typed getters from AppConfigService', () => {
@@ -137,6 +140,8 @@ describe('AppConfig & validateEnv', () => {
       NODE_ENV: 'production',
       JWT_ACCESS_SECRET: 'a'.repeat(32),
       INVITE_TOKEN_SECRET: 'b'.repeat(32),
+      MAILJET_API_KEY: 'mj-pub',
+      MAILJET_SECRET_KEY: 'mj-sec',
       SMTP_HOST: 'smtp.example.com',
       SMTP_USER: 'user',
       SMTP_PASS: 'pass',
@@ -155,6 +160,8 @@ describe('AppConfig & validateEnv', () => {
     expect(service.inviteTokenSecret).toBe('b'.repeat(32));
     expect(service.inviteLinkBaseUrl).toBe('lockin://invite');
     expect(service.mailFrom).toContain('LockIn');
+    expect(service.mailjetApiKey).toBe('mj-pub');
+    expect(service.mailjetSecretKey).toBe('mj-sec');
     expect(service.smtpHost).toBe('smtp.example.com');
     expect(service.smtpPort).toBe(587);
     expect(service.smtpUser).toBe('user');

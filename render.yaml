@@ -21,6 +21,10 @@ services:
         value: lockin://invite
       - key: CORS_ORIGINS
         sync: false
+      - key: MAILJET_API_KEY
+        sync: false
+      - key: MAILJET_SECRET_KEY
+        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

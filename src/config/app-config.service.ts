@@ -46,6 +46,14 @@ export class AppConfigService {
     return this.config.get('mailFrom', { infer: true });
   }
 
+  get mailjetApiKey(): string | undefined {
+    return this.config.get('mailjetApiKey', { infer: true });
+  }
+
+  get mailjetSecretKey(): string | undefined {
+    return this.config.get('mailjetSecretKey', { infer: true });
+  }
+
   get smtpHost(): string | undefined {
     return this.config.get('smtpHost', { infer: true });
   }
