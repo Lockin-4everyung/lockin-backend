@@ -42,6 +42,10 @@ lockin-backend/
 │   ├── health/                # /health, /health/live, /health/ready
 │   └── prisma/                # PrismaService & row lock helper
 ├── test/                      # Unit tests (Jest + @nestjs/testing) & HTTP E2E tests (node:test)
+├── docs/
+│   ├── testing-evidence.md    # Báo cáo chiến lược kiểm thử, test matrix & coverage (Mục 3.5 & 7)
+│   ├── usage-metrics-queries.sql # Bộ SQL trích xuất Usage Metrics ẩn danh cho Supabase (Mục 4.3)
+│   └── report-backend-draft.md # Bản nháp phần Backend cho báo cáo Assignment 3 (Mục 2.2, 2.5, 5.2)
 ├── Dockerfile                 # Multi-stage production container image
 ├── docker-compose.yml         # PostgreSQL 17 local (port 5434)
 ├── render.yaml                # Cấu hình deploy Render
