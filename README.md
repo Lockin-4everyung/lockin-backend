@@ -44,7 +44,8 @@ lockin-backend/
 ├── test/                      # Unit tests (Jest + @nestjs/testing) & HTTP E2E tests (node:test)
 ├── Dockerfile                 # Multi-stage production container image
 ├── docker-compose.yml         # PostgreSQL 17 local (port 5434)
-└── render.yaml                # Cấu hình deploy Render
+├── render.yaml                # Cấu hình deploy Render
+└── AI_ASSISTANCE.md           # Khai báo minh bạch mức độ hỗ trợ của AI (L0–L3)
 ```
 
 ---
