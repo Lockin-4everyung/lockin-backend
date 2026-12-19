@@ -29,13 +29,14 @@ export function androidIntentLink(token: string): string {
 }
 
 const STYLE = `
-body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f5f5f7;color:#1d1d1f}
+body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#F2F2F7;color:#1C1C1E}
 main{max-width:28rem;margin:0 auto;padding:3rem 1.25rem;text-align:center}
 h1{font-size:1.375rem;margin:0 0 .75rem}
 p{line-height:1.5;margin:.75rem 0}
-a.button{display:inline-block;margin:1rem 0;padding:.875rem 1.5rem;border-radius:.75rem;background:#4f46e5;color:#fff;font-weight:600;text-decoration:none}
-code{display:block;margin:.5rem 0;padding:.75rem;border-radius:.5rem;background:#fff;border:1px solid #d2d2d7;word-break:break-all;font-size:.875rem;user-select:all}
-small{color:#6e6e73}
+a.button{display:inline-block;margin:1rem 0;padding:.875rem 1.5rem;border-radius:.75rem;background:#0A5FC2;color:#fff;font-weight:600;text-decoration:none}
+a.button:hover,a.button:active{background:#084C9C}
+code{display:block;margin:.5rem 0;padding:.75rem;border-radius:.5rem;background:#fff;border:1px solid #E1E1E6;word-break:break-all;font-size:.875rem;user-select:all}
+small{color:#6C6C70}
 `;
 
 function page(title: string, head: string, body: string): string {
