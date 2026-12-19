@@ -170,7 +170,7 @@ Mọi route (trừ `/health*`, `/invite/:token`, `/api/v1/auth/otp/*`, `/api/v1/
 | **Users** | `GET /api/v1/me`, `PATCH /api/v1/me` | Xem và cập nhật `displayName` |
 | **Commitments** | `POST /api/v1/commitments`, `GET /api/v1/commitments/:id`, `PATCH /api/v1/commitments/:id` | Tạo, xem (`ETag`/`304`), cập nhật buổi học (yêu cầu `version`) |
 | **Commitments** | `POST /api/v1/commitments/:id/cancel`, `POST /api/v1/commitments/:id/withdraw` | Hủy buổi (creator) hoặc rút lui sau đổi lịch (invitee) |
-| **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`) |
+| **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`); mỗi item có `creatorName` (tên hiển thị người tạo, `null` nếu chưa đặt) |
 | **Invitations** | `GET /api/v1/me/invitations?status=pending` | Hộp thư lời mời còn hạn của tài khoản đăng nhập |
 | **Invitations** | `GET /api/v1/me/invitations/:invitationId`, `POST /api/v1/me/invitations/:invitationId/respond` | Xem & trả lời lời mời từ danh sách theo `id` (cùng nội dung, luật, mã lỗi và idempotency như luồng theo token; chỉ đúng email được mời) |
 | **Invitations** | `GET /api/v1/invitations/by-token/:token`, `POST /api/v1/invitations/by-token/:token/respond` | Xem & trả lời (`accept` / `decline`) theo đúng email được mời |

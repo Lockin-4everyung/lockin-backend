@@ -125,6 +125,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
 
   assert.deepEqual((await request('GET', '/schedule', { token: outsider })).items, []);
   assert.deepEqual((await request('GET', '/schedule?q=ALGORITHMS', { token })).items.map(({ id }) => id), [created.id]);
+  for (const scope of ['all', 'upcoming']) {
+    assert.deepEqual((await request('GET', `/schedule?scope=${scope}`, { token })).items.map(({ creatorName }) => creatorName), ['creator']);
+  }
 
   const updated = await request('PATCH', route, { token, body: { version: 1, purpose: 'Graph algorithms' } });
   assert.equal(updated.version, 2);
@@ -181,6 +184,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
   const detail = await request('GET', route, { token: invited });
   assert.equal(detail.roster.length, 2);
+  assert.equal((await request('GET', '/schedule?scope=upcoming', { token: invited })).items.find(({ id }) => id === created.id).creatorName, 'creator');
   assert.ok(!('invitations' in detail) && !('inviteUrl' in detail));
   await request('PATCH', route, { token, body: { version: 2, startsAt: new Date(now + 5_400_000).toISOString() } });
   const withdrew = await request('POST', `${route}/withdraw`, { token: invited });
@@ -263,6 +267,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const history = await request('GET', '/schedule?scope=history&filter=completed', { token });
   assert.deepEqual(history.items.map(({ id }) => id), [participation.id]);
   assert.equal(history.items[0].attendanceState, 'confirmed');
+  assert.equal(history.items[0].creatorName, 'creator');
   assert.equal(history.nextCursor, null);
 
   // Cursor pagination on /schedule
@@ -283,6 +288,17 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   await request('POST', `${earlyRoute}/outcome`, { token, body: { value: 'left_early' }, status: 409 });
   assert.equal((await request('POST', `${earlyRoute}/check-in`, { token })).classification, 'late');
   assert.equal((await request('POST', `${earlyRoute}/outcome`, { token, body: { value: 'left_early' } })).value, 'left_early');
+
+  // creatorName is part of the schedule ETag: a creator rename invalidates cached pages
+  const scheduleUrl = `${base}/api/v1/schedule?scope=history`;
+  const scheduleGet = await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}` } });
+  const scheduleEtag = scheduleGet.headers.get('etag');
+  assert.ok(scheduleEtag);
+  assert.equal((await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}`, 'If-None-Match': scheduleEtag } })).status, 304);
+  await request('PATCH', '/me', { token, body: { displayName: 'Renamed creator' } });
+  const renamed = await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}`, 'If-None-Match': scheduleEtag } });
+  assert.equal(renamed.status, 200);
+  assert.ok((await renamed.json()).items.every(({ creatorName }) => creatorName === 'Renamed creator'));
 
   const ui = await fetch(`${base}/api/docs`);
   assert.equal(ui.status, 200);

@@ -38,6 +38,7 @@ export interface ScheduleRow {
   version: number;
   scheduleChangedAt: Date | null;
   cancelledAt: Date | null;
+  creator: { displayName: string | null };
   memberships: Array<{
     role: MembershipRole;
     checkIn: { confirmedAt: Date; classification: CheckInClassification } | null;
@@ -325,6 +326,7 @@ export class CommitmentsRepository {
         version: true,
         scheduleChangedAt: true,
         cancelledAt: true,
+        creator: { select: { displayName: true } },
         memberships: {
           where: { userId: actorUserId },
           select: {

@@ -118,6 +118,14 @@ export class ScheduleItemDto {
   @ApiProperty({ format: 'uuid' })
   creatorId!: string;
 
+  @ApiProperty({
+    type: String,
+    nullable: true,
+    example: 'Minh Phan',
+    description: "Creator's display name; null when the creator has not set one.",
+  })
+  creatorName!: string | null;
+
   @ApiProperty()
   purpose!: string;
 
