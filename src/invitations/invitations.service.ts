@@ -19,6 +19,14 @@ const unavailable = () =>
   domainError(HttpStatus.NOT_FOUND, ErrorCode.InviteUnavailable, 'Invitation unavailable');
 const cooldownMs = 60_000;
 
+interface PreviewSource {
+  purpose: string;
+  startsAt: Date;
+  endsAt: Date;
+  displayTimezone: string;
+  creator: { displayName: string | null };
+}
+
 @Injectable()
 export class InvitationsService {
   constructor(
@@ -53,12 +61,7 @@ export class InvitationsService {
     return slot;
   }
 
-  async preview(actor: AuthUser, token: string): Promise<InvitationPreviewDto> {
-    const { commitment: c } = await this.lookup(
-      this.tokenCrypto.sha256Hex(token),
-      actor.email,
-      new Date(),
-    );
+  private toPreview(c: PreviewSource): InvitationPreviewDto {
     return {
       inviterName: c.creator.displayName ?? 'LockIn member',
       purpose: c.purpose,
@@ -69,6 +72,26 @@ export class InvitationsService {
     };
   }
 
+  async preview(actor: AuthUser, token: string): Promise<InvitationPreviewDto> {
+    const { commitment } = await this.lookup(
+      this.tokenCrypto.sha256Hex(token),
+      actor.email,
+      new Date(),
+    );
+    return this.toPreview(commitment);
+  }
+
+  /** Same preview as {@link preview}, addressed by invitation ID for the signed-in invitee. */
+  async previewById(actor: AuthUser, invitationId: string): Promise<InvitationPreviewDto> {
+    const slot = await this.repository.findActiveByIdForEmail(
+      invitationId,
+      actor.email,
+      new Date(),
+    );
+    if (!slot) throw unavailable();
+    return this.toPreview(slot.commitment);
+  }
+
   async respond(
     actor: AuthUser,
     token: string,
@@ -76,12 +99,9 @@ export class InvitationsService {
     requestId?: string,
   ): Promise<RespondInvitationResponseDto> {
     const hash = this.tokenCrypto.sha256Hex(token);
-    const { body } = await this.commands.execute({
-      actorId: actor.userId,
-      requestId,
-      command: 'respond_invitation',
+    return this.respondToSlot(actor, action, requestId, {
       payload: { hash, action },
-      onReplayCheck: async (tx) => {
+      replayCheck: async (tx) => {
         const link = await this.repository.findInviteLinkByHash(tx, hash, true);
         const commitment =
           link && 'commitment' in link ? (link.commitment as { cancelledAt: Date | null }) : null;
@@ -98,12 +118,68 @@ export class InvitationsService {
           throw unavailable();
         }
       },
+      commitmentIdFor: async (tx) =>
+        (await this.repository.findInviteLinkByHash(tx, hash))?.commitmentId ?? null,
+      findActive: (tx, now) => this.repository.findActiveByTokenHash(hash, actor.email, now, tx),
+    });
+  }
+
+  /** Same rules as {@link respond}, addressed by invitation ID for the signed-in invitee. */
+  async respondById(
+    actor: AuthUser,
+    invitationId: string,
+    action: 'accept' | 'decline',
+    requestId?: string,
+  ): Promise<RespondInvitationResponseDto> {
+    return this.respondToSlot(actor, action, requestId, {
+      payload: { invitationId, action },
+      replayCheck: async (tx) => {
+        const slot = await this.repository.findInvitationByIdForReplay(
+          tx,
+          invitationId,
+          actor.email,
+          actor.userId,
+        );
+        if (!slot) throw unavailable();
+      },
+      commitmentIdFor: async (tx) =>
+        (await this.repository.findInvitationCommitmentId(tx, invitationId))?.commitmentId ?? null,
+      findActive: (tx, now) =>
+        this.repository.findActiveByIdForEmail(invitationId, actor.email, now, tx),
+    });
+  }
+
+  /**
+   * Shared RSVP command: idempotent receipt, commitment row lock, then re-check that the
+   * slot is still pending, unexpired and bound to the signed-in email before answering.
+   */
+  private async respondToSlot(
+    actor: AuthUser,
+    action: 'accept' | 'decline',
+    requestId: string | undefined,
+    locator: {
+      payload: Record<string, string>;
+      replayCheck: (tx: Prisma.TransactionClient) => Promise<void>;
+      commitmentIdFor: (tx: Prisma.TransactionClient) => Promise<string | null>;
+      findActive: (
+        tx: Prisma.TransactionClient,
+        now: Date,
+      ) => Promise<{ commitmentId: string; membershipId: string } | null>;
+    },
+  ): Promise<RespondInvitationResponseDto> {
+    const { body } = await this.commands.execute({
+      actorId: actor.userId,
+      requestId,
+      command: 'respond_invitation',
+      payload: locator.payload,
+      onReplayCheck: (tx) => locator.replayCheck(tx),
       handler: async (tx) => {
-        const link = await this.repository.findInviteLinkByHash(tx, hash);
-        if (!link) throw unavailable();
-        await lockCommitment(tx, link.commitmentId);
+        const commitmentId = await locator.commitmentIdFor(tx);
+        if (!commitmentId) throw unavailable();
+        await lockCommitment(tx, commitmentId);
         const now = new Date();
-        const slot = await this.lookup(hash, actor.email, now, tx);
+        const slot = await locator.findActive(tx, now);
+        if (!slot) throw unavailable();
         const response = action === 'accept' ? 'accepted' : 'declined';
         await this.repository.updateMembershipResponse(tx, slot.membershipId, {
           response,

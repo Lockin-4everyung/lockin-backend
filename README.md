@@ -34,7 +34,7 @@ lockin-backend/
 │   ├── auth/                  # Email OTP, JWT AuthGuard (APP_GUARD + @Public), refresh token rotation
 │   ├── users/                 # Profile (/api/v1/me)
 │   ├── commitments/           # CRUD commitment, cancel, withdraw, Repository, Mapper, ScheduleQueryService
-│   ├── invitations/           # Pending inbox, preview/respond by token, resend cooldown
+│   ├── invitations/           # Pending inbox, preview/respond by token or ID, /invite/:token page, resend cooldown
 │   ├── participation/         # Check-in window classification & self-report outcome
 │   ├── mail/                  # MailService, MailOutboxService, MailTemplateService, transports/
 │   ├── common/                # Error codes, AllExceptionsFilter, Sentry, EtagInterceptor, RequestContextInterceptor, Pipes, Decorators, IdempotencyService, TokenCryptoService
@@ -172,6 +172,7 @@ Mọi route (trừ `/health*`, `/invite/:token`, `/api/v1/auth/otp/*`, `/api/v1/
 | **Commitments** | `POST /api/v1/commitments/:id/cancel`, `POST /api/v1/commitments/:id/withdraw` | Hủy buổi (creator) hoặc rút lui sau đổi lịch (invitee) |
 | **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`) |
 | **Invitations** | `GET /api/v1/me/invitations?status=pending` | Hộp thư lời mời còn hạn của tài khoản đăng nhập |
+| **Invitations** | `GET /api/v1/me/invitations/:invitationId`, `POST /api/v1/me/invitations/:invitationId/respond` | Xem & trả lời lời mời từ danh sách theo `id` (cùng nội dung, luật, mã lỗi và idempotency như luồng theo token; chỉ đúng email được mời) |
 | **Invitations** | `GET /api/v1/invitations/by-token/:token`, `POST /api/v1/invitations/by-token/:token/respond` | Xem & trả lời (`accept` / `decline`) theo đúng email được mời |
 | **Invitations** | `POST /api/v1/commitments/:id/invitations/:invitationId/resend` | Gửi lại email mời (cooldown 60 giây) |
 | **Participation** | `POST /api/v1/commitments/:id/check-in`, `POST /api/v1/commitments/:id/outcome` | Điểm danh (`startsAt - 5m` đến `< endsAt`) & báo `left_early` / `completed` |

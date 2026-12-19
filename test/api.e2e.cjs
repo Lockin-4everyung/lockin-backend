@@ -157,6 +157,13 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const preview = await request('GET', inviteRoute, { token: invited });
   assert.equal(preview.purpose, 'Graph algorithms');
   assert.ok(!('roster' in preview));
+  const byIdRoute = `/me/invitations/${invitation.id}`;
+  assert.deepEqual(await request('GET', byIdRoute, { token: invited }), preview);
+  assert.equal((await request('GET', byIdRoute, { token: outsider, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', byIdRoute, { token, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  await request('GET', byIdRoute, { status: 401 });
+  assert.equal((await request('GET', '/me/invitations/not-a-uuid', { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/me/invitations/${randomUUID()}`, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
   const resend = `${route}/invitations/${invitation.id}/resend`;
   assert.equal((await request('POST', resend, { token, status: 409 })).code, 'COOLDOWN_ACTIVE');
   const db = new PrismaClient();
@@ -206,6 +213,29 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   }
 
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+
+  // Respond from the "waiting for you" list by invitation ID (no token needed)
+  const byId = await request('POST', '/commitments', { token, body: { ...body, purpose: 'Answer by id' }, status: 201 });
+  const byIdInvitation = byId.invitations[0].id;
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items.map(({ id }) => id), [byIdInvitation]);
+  const byIdReply = `/me/invitations/${byIdInvitation}/respond`;
+  assert.equal((await request('POST', byIdReply, { token: outsider, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', byIdReply, { token, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'maybe' }, status: 400 })).code, 'VALIDATION_ERROR');
+  const byIdKey = randomUUID();
+  const byIdReplies = await Promise.all(Array.from({ length: 2 }, () =>
+    request('POST', byIdReply, { token: invited, body: { action: 'accept' }, key: byIdKey })));
+  assert.equal(byIdReplies[0].commitmentId, byId.id);
+  assert.equal(byIdReplies[0].response, 'accepted');
+  assert.deepEqual(byIdReplies[0], byIdReplies[1]);
+  assert.deepEqual(await request('POST', byIdReply, { token: invited, body: { action: 'accept' }, key: byIdKey }), byIdReplies[0]);
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'decline' }, key: byIdKey, status: 409 })).code, 'REQUEST_CONFLICT');
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'decline' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/me/invitations/${byIdInvitation}`, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/commitments/${byId.id}`, { token: invited })).roster.length, 2);
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+  await request('POST', `/commitments/${byId.id}/cancel`, { token });
+
   const participation = await request('POST', '/commitments', { token, body, status: 201 });
   const p = `/commitments/${participation.id}`;
   assert.equal((await request('POST', `${p}/check-in`, { token, status: 409 })).code, 'WINDOW_CLOSED');
@@ -215,6 +245,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   } });
   await db.invitation.update({ where: { id: participation.invitations[0].id }, data: { expiresAt: new Date(now - 60_000) } });
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+  const expiredById = `/me/invitations/${participation.invitations[0].id}`;
+  assert.equal((await request('GET', expiredById, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', `${expiredById}/respond`, { token: invited, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
   await setWindow(-60_000, 3_600_000);
   const checkInKey = randomUUID();
   const checkIns = await Promise.all(Array.from({ length: 2 }, () =>
@@ -257,5 +290,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const spec = await request('GET', '/api/docs-json', { rawPath: true });
   assert.ok(spec.paths['/api/v1/schedule'].get);
   assert.ok(spec.paths['/api/v1/me/invitations'].get);
+  assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}'].get);
+  assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}/respond'].post);
   assert.ok(spec.paths['/api/v1/commitments/{id}/cancel'].post);
 });

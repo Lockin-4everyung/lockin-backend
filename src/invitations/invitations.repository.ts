@@ -4,6 +4,25 @@ import { PrismaService } from '../prisma/prisma.service';
 
 export const MAX_PENDING_INVITATIONS = 100;
 
+/** Invitation slot the signed-in email may still answer: pending, unexpired, session not started. */
+function activeSlotWhere(
+  email: string,
+  now: Date,
+  inviteLink: Prisma.InviteLinkWhereInput,
+): Prisma.InvitationWhereInput {
+  return {
+    targetEmail: email,
+    revokedAt: null,
+    expiresAt: { gt: now },
+    membership: { response: 'pending' },
+    commitment: { cancelledAt: null, startsAt: { gt: now }, inviteLink },
+  };
+}
+
+const ACTIVE_SLOT_INCLUDE = {
+  commitment: { include: { creator: { select: { displayName: true } } } },
+} satisfies Prisma.InvitationInclude;
+
 @Injectable()
 export class InvitationsRepository {
   constructor(private readonly prisma: PrismaService) {}
@@ -42,18 +61,44 @@ export class InvitationsRepository {
     db: Prisma.TransactionClient = this.prisma,
   ) {
     return db.invitation.findFirst({
+      where: activeSlotWhere(email, now, { tokenHash: hash, revokedAt: null }),
+      include: ACTIVE_SLOT_INCLUDE,
+    });
+  }
+
+  findActiveByIdForEmail(
+    invitationId: string,
+    email: string,
+    now: Date,
+    db: Prisma.TransactionClient = this.prisma,
+  ) {
+    return db.invitation.findFirst({
+      where: { id: invitationId, ...activeSlotWhere(email, now, { revokedAt: null }) },
+      include: ACTIVE_SLOT_INCLUDE,
+    });
+  }
+
+  findInvitationCommitmentId(tx: Prisma.TransactionClient, invitationId: string) {
+    return tx.invitation.findUnique({
+      where: { id: invitationId },
+      select: { commitmentId: true },
+    });
+  }
+
+  findInvitationByIdForReplay(
+    tx: Prisma.TransactionClient,
+    invitationId: string,
+    targetEmail: string,
+    userId: string,
+  ) {
+    return tx.invitation.findFirst({
       where: {
-        targetEmail: email,
+        id: invitationId,
+        targetEmail,
         revokedAt: null,
-        expiresAt: { gt: now },
-        membership: { response: 'pending' },
-        commitment: {
-          cancelledAt: null,
-          startsAt: { gt: now },
-          inviteLink: { tokenHash: hash, revokedAt: null },
-        },
+        membership: { userId },
+        commitment: { cancelledAt: null, inviteLink: { revokedAt: null } },
       },
-      include: { commitment: { include: { creator: { select: { displayName: true } } } } },
     });
   }
 

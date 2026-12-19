@@ -49,6 +49,51 @@ export class InvitationsController {
     return this.invitations.listPending(actor);
   }
 
+  @Get('me/invitations/:invitationId')
+  @ApiOperation({
+    summary: 'Preview a pending invitation addressed to the signed-in email by invitation ID',
+    description:
+      'Same body as GET /invitations/by-token/:token. Returns 404 INVITE_UNAVAILABLE when the ' +
+      'invitation does not exist, targets another email, or is no longer pending.',
+  })
+  @ApiParam({ name: 'invitationId', description: 'Invitation UUID from GET /me/invitations' })
+  @ApiOkResponse({ type: InvitationPreviewDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  previewById(
+    @CurrentUser() actor: AuthUser,
+    @Param('invitationId', inviteUuidPipe) invitationId: string,
+  ): Promise<InvitationPreviewDto> {
+    return this.invitations.previewById(actor, invitationId);
+  }
+
+  @Post('me/invitations/:invitationId/respond')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Accept or decline a pending invitation by invitation ID',
+    description:
+      'Same rules, error codes and idempotency as POST /invitations/by-token/:token/respond.',
+  })
+  @ApiParam({ name: 'invitationId', description: 'Invitation UUID from GET /me/invitations' })
+  @ApiHeader({
+    name: 'Idempotency-Key',
+    required: false,
+    description: 'Client request ID for safe retries',
+  })
+  @ApiOkResponse({ type: RespondInvitationResponseDto })
+  @ApiResponse({ status: 400, type: ApiErrorDto })
+  @ApiResponse({ status: 401, type: ApiErrorDto })
+  @ApiResponse({ status: 404, type: ApiErrorDto })
+  @ApiResponse({ status: 409, type: ApiErrorDto })
+  respondById(
+    @CurrentUser() actor: AuthUser,
+    @Param('invitationId', inviteUuidPipe) invitationId: string,
+    @Body() body: RespondInvitationDto,
+    @IdempotencyKey() key?: string,
+  ): Promise<RespondInvitationResponseDto> {
+    return this.invitations.respondById(actor, invitationId, body.action, key);
+  }
+
   @Get('invitations/by-token/:token')
   @ApiOperation({ summary: 'Preview an invitation bound to the signed-in email by invite token' })
   @ApiParam({ name: 'token', description: 'Shared invite link token' })
