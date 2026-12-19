@@ -1,4 +1,10 @@
-import { HttpStatus, ValidationError, ValidationPipe, VersioningType } from '@nestjs/common';
+import {
+  HttpStatus,
+  RequestMethod,
+  ValidationError,
+  ValidationPipe,
+  VersioningType,
+} from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import compression from 'compression';
@@ -50,7 +56,13 @@ export function configureApp(app: NestExpressApplication, appConfig: AppConfigSe
   });
 
   app.setGlobalPrefix('api', {
-    exclude: ['health', 'health/live', 'health/ready'],
+    exclude: [
+      'health',
+      'health/live',
+      'health/ready',
+      // Public HTTPS invite landing page linked from invitation emails.
+      { path: 'invite/:token', method: RequestMethod.GET },
+    ],
   });
 
   app.enableVersioning({

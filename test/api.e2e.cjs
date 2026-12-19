@@ -88,6 +88,21 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal(created.invitations[0].targetEmail, invitee);
   assert.equal(created.invitations[0].effectiveStatus, 'pending');
   assert.ok(created.inviteUrl);
+
+  // Public HTTPS invite landing page: outside /api/v1, no auth, hands the token to the app.
+  const inviteToken = created.inviteUrl.split('/').at(-1);
+  const landing = await fetch(`${base}/invite/${inviteToken}`, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14)' } });
+  assert.equal(landing.status, 200);
+  assert.match(landing.headers.get('content-type'), /^text\/html/);
+  assert.equal(landing.headers.get('cache-control'), 'no-store');
+  const landingHtml = await landing.text();
+  assert.ok(landingHtml.includes(`url=lockin://invite/${inviteToken}`));
+  assert.ok(landingHtml.includes(`intent://invite/${inviteToken}#Intent;scheme=lockin;package=com.lockin4everyung.lockin;end`));
+  assert.ok(!landingHtml.includes(body.purpose) && !landingHtml.includes(invitee) && !/<script/i.test(landingHtml));
+  const badLanding = await fetch(`${base}/invite/${encodeURIComponent('<b>x</b>"onload=1')}`);
+  assert.equal(badLanding.status, 404);
+  assert.ok(!(await badLanding.text()).includes('onload'));
+  assert.equal((await fetch(`${base}/api/v1/invite/${inviteToken}`)).status, 404);
   assert.deepEqual(await request('POST', '/commitments', { token, body, key, status: 201 }), created);
   assert.equal((await readMail()).filter((mail) => mail.to === invitee && mail.subject.startsWith('LockIn study invite')).length, 1);
   const conflict = await request('POST', '/commitments', { token, body: { ...body, purpose: 'Changed' }, key, status: 409 });
