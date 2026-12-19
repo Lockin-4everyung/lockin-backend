@@ -12,13 +12,13 @@ export class RosterMemberDto {
   @ApiProperty({ format: 'uuid' })
   userId!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String, nullable: true })
   displayName!: string | null;
 
   @ApiProperty({ enum: ['creator', 'invitee'] })
   role!: 'creator' | 'invitee';
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   respondedAt!: string | null;
 
   @ApiPropertyOptional({ type: CheckInSummaryDto, nullable: true })
@@ -41,10 +41,10 @@ export class CreatorInvitationSummaryDto {
   @ApiProperty({ enum: ['pending', 'accepted', 'declined', 'expired', 'revoked'] })
   effectiveStatus!: 'pending' | 'accepted' | 'declined' | 'expired' | 'revoked';
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   emailSentAt!: string | null;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   lastResentAt!: string | null;
 
   @ApiProperty({ format: 'date-time' })
@@ -70,7 +70,7 @@ export class CommitmentDetailDto {
   @ApiProperty({ example: 'Asia/Ho_Chi_Minh' })
   displayTimezone!: string;
 
-  @ApiPropertyOptional({ example: '#4F46E5', nullable: true })
+  @ApiPropertyOptional({ type: String, example: '#4F46E5', nullable: true })
   color!: string | null;
 
   @ApiProperty({ example: 1 })
@@ -79,10 +79,10 @@ export class CommitmentDetailDto {
   @ApiProperty({ enum: ['scheduled', 'active', 'ended', 'cancelled'] })
   effectiveStatus!: EffectiveCommitmentStatusDto;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   scheduleChangedAt!: string | null;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   cancelledAt!: string | null;
 
   @ApiProperty({ format: 'date-time' })
@@ -104,6 +104,7 @@ export class CommitmentDetailDto {
   invitations?: CreatorInvitationSummaryDto[];
 
   @ApiPropertyOptional({
+    type: String,
     nullable: true,
     description:
       'Shared invite link visible only to the creator while session is active before start.',
@@ -138,7 +139,7 @@ export class ScheduleItemDto {
   @ApiProperty()
   displayTimezone!: string;
 
-  @ApiPropertyOptional({ nullable: true })
+  @ApiPropertyOptional({ type: String, nullable: true })
   color!: string | null;
 
   @ApiProperty()
@@ -147,16 +148,17 @@ export class ScheduleItemDto {
   @ApiProperty({ enum: ['scheduled', 'active', 'ended', 'cancelled'] })
   effectiveStatus!: EffectiveCommitmentStatusDto;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   scheduleChangedAt!: string | null;
 
-  @ApiPropertyOptional({ format: 'date-time', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'date-time', nullable: true })
   cancelledAt!: string | null;
 
   @ApiProperty({ enum: ['creator', 'invitee'] })
   myRole!: 'creator' | 'invitee';
 
   @ApiPropertyOptional({
+    type: Number,
     nullable: true,
     description: 'Number of accepted participants; null when cancelled.',
   })
@@ -182,7 +184,7 @@ export class ScheduleResponseDto {
   @ApiProperty({ type: [ScheduleItemDto] })
   items!: ScheduleItemDto[];
 
-  @ApiPropertyOptional({ format: 'uuid', nullable: true })
+  @ApiPropertyOptional({ type: String, format: 'uuid', nullable: true })
   nextCursor!: string | null;
 }
 

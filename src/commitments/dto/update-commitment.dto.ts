@@ -57,7 +57,7 @@ export class UpdateCommitmentDto {
   @IsIanaTimezone()
   displayTimezone?: string;
 
-  @ApiPropertyOptional({ example: '#10B981', maxLength: 32, nullable: true })
+  @ApiPropertyOptional({ type: String, example: '#10B981', maxLength: 32, nullable: true })
   @IsOptional()
   @Transform(trimString)
   @IsString()

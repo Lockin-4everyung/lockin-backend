@@ -21,7 +21,7 @@ export class UserProfileDto {
   @ApiProperty({ example: 'student@hcmut.edu.vn' })
   email!: string;
 
-  @ApiPropertyOptional({ example: 'Minh Phan', nullable: true })
+  @ApiPropertyOptional({ type: String, example: 'Minh Phan', nullable: true })
   displayName!: string | null;
 
   @ApiProperty({ format: 'date-time' })

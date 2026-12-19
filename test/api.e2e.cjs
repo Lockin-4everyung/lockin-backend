@@ -309,4 +309,16 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}'].get);
   assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}/respond'].post);
   assert.ok(spec.paths['/api/v1/commitments/{id}/cancel'].post);
+  // Nullable primitives are documented as nullable strings/numbers, not `object`
+  const schemas = spec.components.schemas;
+  for (const [schema, field, type] of [
+    ['UserProfileDto', 'displayName', 'string'], ['RosterMemberDto', 'displayName', 'string'],
+    ['RosterMemberDto', 'respondedAt', 'string'], ['CommitmentDetailDto', 'color', 'string'],
+    ['CommitmentDetailDto', 'inviteUrl', 'string'], ['ScheduleItemDto', 'creatorName', 'string'],
+    ['ScheduleItemDto', 'cancelledAt', 'string'], ['ScheduleItemDto', 'acceptedCount', 'number'],
+    ['ScheduleResponseDto', 'nextCursor', 'string'], ['UpdateCommitmentDto', 'color', 'string'],
+  ]) {
+    assert.equal(schemas[schema].properties[field].type, type, `${schema}.${field}`);
+    assert.equal(schemas[schema].properties[field].nullable, true, `${schema}.${field}`);
+  }
 });
