@@ -18,7 +18,7 @@ services:
       - key: INVITE_TOKEN_SECRET
         generateValue: true
       - key: INVITE_LINK_BASE_URL
-        value: lockin://invite
+        value: https://lockin-backend-mgme.onrender.com/invite
       - key: CORS_ORIGINS
         sync: false
       - key: MAILJET_API_KEY
