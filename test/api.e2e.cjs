@@ -88,6 +88,21 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal(created.invitations[0].targetEmail, invitee);
   assert.equal(created.invitations[0].effectiveStatus, 'pending');
   assert.ok(created.inviteUrl);
+
+  // Public HTTPS invite landing page: outside /api/v1, no auth, hands the token to the app.
+  const inviteToken = created.inviteUrl.split('/').at(-1);
+  const landing = await fetch(`${base}/invite/${inviteToken}`, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14)' } });
+  assert.equal(landing.status, 200);
+  assert.match(landing.headers.get('content-type'), /^text\/html/);
+  assert.equal(landing.headers.get('cache-control'), 'no-store');
+  const landingHtml = await landing.text();
+  assert.ok(landingHtml.includes(`url=lockin://invite/${inviteToken}`));
+  assert.ok(landingHtml.includes(`intent://invite/${inviteToken}#Intent;scheme=lockin;package=com.lockin4everyung.lockin;end`));
+  assert.ok(!landingHtml.includes(body.purpose) && !landingHtml.includes(invitee) && !/<script/i.test(landingHtml));
+  const badLanding = await fetch(`${base}/invite/${encodeURIComponent('<b>x</b>"onload=1')}`);
+  assert.equal(badLanding.status, 404);
+  assert.ok(!(await badLanding.text()).includes('onload'));
+  assert.equal((await fetch(`${base}/api/v1/invite/${inviteToken}`)).status, 404);
   assert.deepEqual(await request('POST', '/commitments', { token, body, key, status: 201 }), created);
   assert.equal((await readMail()).filter((mail) => mail.to === invitee && mail.subject.startsWith('LockIn study invite')).length, 1);
   const conflict = await request('POST', '/commitments', { token, body: { ...body, purpose: 'Changed' }, key, status: 409 });
@@ -110,6 +125,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
 
   assert.deepEqual((await request('GET', '/schedule', { token: outsider })).items, []);
   assert.deepEqual((await request('GET', '/schedule?q=ALGORITHMS', { token })).items.map(({ id }) => id), [created.id]);
+  for (const scope of ['all', 'upcoming']) {
+    assert.deepEqual((await request('GET', `/schedule?scope=${scope}`, { token })).items.map(({ creatorName }) => creatorName), ['creator']);
+  }
 
   const updated = await request('PATCH', route, { token, body: { version: 1, purpose: 'Graph algorithms' } });
   assert.equal(updated.version, 2);
@@ -142,6 +160,13 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const preview = await request('GET', inviteRoute, { token: invited });
   assert.equal(preview.purpose, 'Graph algorithms');
   assert.ok(!('roster' in preview));
+  const byIdRoute = `/me/invitations/${invitation.id}`;
+  assert.deepEqual(await request('GET', byIdRoute, { token: invited }), preview);
+  assert.equal((await request('GET', byIdRoute, { token: outsider, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', byIdRoute, { token, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  await request('GET', byIdRoute, { status: 401 });
+  assert.equal((await request('GET', '/me/invitations/not-a-uuid', { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/me/invitations/${randomUUID()}`, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
   const resend = `${route}/invitations/${invitation.id}/resend`;
   assert.equal((await request('POST', resend, { token, status: 409 })).code, 'COOLDOWN_ACTIVE');
   const db = new PrismaClient();
@@ -159,6 +184,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
   const detail = await request('GET', route, { token: invited });
   assert.equal(detail.roster.length, 2);
+  assert.equal((await request('GET', '/schedule?scope=upcoming', { token: invited })).items.find(({ id }) => id === created.id).creatorName, 'creator');
   assert.ok(!('invitations' in detail) && !('inviteUrl' in detail));
   await request('PATCH', route, { token, body: { version: 2, startsAt: new Date(now + 5_400_000).toISOString() } });
   const withdrew = await request('POST', `${route}/withdraw`, { token: invited });
@@ -191,6 +217,29 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   }
 
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+
+  // Respond from the "waiting for you" list by invitation ID (no token needed)
+  const byId = await request('POST', '/commitments', { token, body: { ...body, purpose: 'Answer by id' }, status: 201 });
+  const byIdInvitation = byId.invitations[0].id;
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items.map(({ id }) => id), [byIdInvitation]);
+  const byIdReply = `/me/invitations/${byIdInvitation}/respond`;
+  assert.equal((await request('POST', byIdReply, { token: outsider, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', byIdReply, { token, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'maybe' }, status: 400 })).code, 'VALIDATION_ERROR');
+  const byIdKey = randomUUID();
+  const byIdReplies = await Promise.all(Array.from({ length: 2 }, () =>
+    request('POST', byIdReply, { token: invited, body: { action: 'accept' }, key: byIdKey })));
+  assert.equal(byIdReplies[0].commitmentId, byId.id);
+  assert.equal(byIdReplies[0].response, 'accepted');
+  assert.deepEqual(byIdReplies[0], byIdReplies[1]);
+  assert.deepEqual(await request('POST', byIdReply, { token: invited, body: { action: 'accept' }, key: byIdKey }), byIdReplies[0]);
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'decline' }, key: byIdKey, status: 409 })).code, 'REQUEST_CONFLICT');
+  assert.equal((await request('POST', byIdReply, { token: invited, body: { action: 'decline' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/me/invitations/${byIdInvitation}`, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('GET', `/commitments/${byId.id}`, { token: invited })).roster.length, 2);
+  assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+  await request('POST', `/commitments/${byId.id}/cancel`, { token });
+
   const participation = await request('POST', '/commitments', { token, body, status: 201 });
   const p = `/commitments/${participation.id}`;
   assert.equal((await request('POST', `${p}/check-in`, { token, status: 409 })).code, 'WINDOW_CLOSED');
@@ -200,6 +249,9 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   } });
   await db.invitation.update({ where: { id: participation.invitations[0].id }, data: { expiresAt: new Date(now - 60_000) } });
   assert.deepEqual((await request('GET', inbox, { token: invited })).items, []);
+  const expiredById = `/me/invitations/${participation.invitations[0].id}`;
+  assert.equal((await request('GET', expiredById, { token: invited, status: 404 })).code, 'INVITE_UNAVAILABLE');
+  assert.equal((await request('POST', `${expiredById}/respond`, { token: invited, body: { action: 'accept' }, status: 404 })).code, 'INVITE_UNAVAILABLE');
   await setWindow(-60_000, 3_600_000);
   const checkInKey = randomUUID();
   const checkIns = await Promise.all(Array.from({ length: 2 }, () =>
@@ -215,6 +267,7 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   const history = await request('GET', '/schedule?scope=history&filter=completed', { token });
   assert.deepEqual(history.items.map(({ id }) => id), [participation.id]);
   assert.equal(history.items[0].attendanceState, 'confirmed');
+  assert.equal(history.items[0].creatorName, 'creator');
   assert.equal(history.nextCursor, null);
 
   // Cursor pagination on /schedule
@@ -236,11 +289,36 @@ test('MVP commitments and schedule over HTTP with PostgreSQL', { timeout: 30000 
   assert.equal((await request('POST', `${earlyRoute}/check-in`, { token })).classification, 'late');
   assert.equal((await request('POST', `${earlyRoute}/outcome`, { token, body: { value: 'left_early' } })).value, 'left_early');
 
+  // creatorName is part of the schedule ETag: a creator rename invalidates cached pages
+  const scheduleUrl = `${base}/api/v1/schedule?scope=history`;
+  const scheduleGet = await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}` } });
+  const scheduleEtag = scheduleGet.headers.get('etag');
+  assert.ok(scheduleEtag);
+  assert.equal((await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}`, 'If-None-Match': scheduleEtag } })).status, 304);
+  await request('PATCH', '/me', { token, body: { displayName: 'Renamed creator' } });
+  const renamed = await fetch(scheduleUrl, { headers: { Authorization: `Bearer ${token}`, 'If-None-Match': scheduleEtag } });
+  assert.equal(renamed.status, 200);
+  assert.ok((await renamed.json()).items.every(({ creatorName }) => creatorName === 'Renamed creator'));
+
   const ui = await fetch(`${base}/api/docs`);
   assert.equal(ui.status, 200);
   assert.match(await ui.text(), /swagger-ui/);
   const spec = await request('GET', '/api/docs-json', { rawPath: true });
   assert.ok(spec.paths['/api/v1/schedule'].get);
   assert.ok(spec.paths['/api/v1/me/invitations'].get);
+  assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}'].get);
+  assert.ok(spec.paths['/api/v1/me/invitations/{invitationId}/respond'].post);
   assert.ok(spec.paths['/api/v1/commitments/{id}/cancel'].post);
+  // Nullable primitives are documented as nullable strings/numbers, not `object`
+  const schemas = spec.components.schemas;
+  for (const [schema, field, type] of [
+    ['UserProfileDto', 'displayName', 'string'], ['RosterMemberDto', 'displayName', 'string'],
+    ['RosterMemberDto', 'respondedAt', 'string'], ['CommitmentDetailDto', 'color', 'string'],
+    ['CommitmentDetailDto', 'inviteUrl', 'string'], ['ScheduleItemDto', 'creatorName', 'string'],
+    ['ScheduleItemDto', 'cancelledAt', 'string'], ['ScheduleItemDto', 'acceptedCount', 'number'],
+    ['ScheduleResponseDto', 'nextCursor', 'string'], ['UpdateCommitmentDto', 'color', 'string'],
+  ]) {
+    assert.equal(schemas[schema].properties[field].type, type, `${schema}.${field}`);
+    assert.equal(schemas[schema].properties[field].nullable, true, `${schema}.${field}`);
+  }
 });

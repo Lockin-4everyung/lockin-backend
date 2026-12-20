@@ -218,6 +218,7 @@ describe('CommitmentsMapper', () => {
       version: 1,
       scheduleChangedAt: null,
       cancelledAt: null,
+      creator: { displayName: 'Minh' },
       memberships: [{ role: 'creator', checkIn: null, outcome: null }],
       _count: { memberships: 2 },
     };
@@ -226,6 +227,10 @@ describe('CommitmentsMapper', () => {
     expect(endedDto.attendanceState).toBe('not_confirmed');
     expect(endedDto.outcomeState).toBe('unconfirmed');
     expect(endedDto.acceptedCount).toBe(2);
+    expect(endedDto.creatorName).toBe('Minh');
+    expect(
+      mapper.toScheduleItemDto({ ...endedRow, creator: { displayName: null } }, now).creatorName,
+    ).toBeNull();
 
     const cancelledDto = mapper.toScheduleItemDto(
       { ...endedRow, cancelledAt: now },
@@ -562,6 +567,13 @@ describe('CommitmentsService', () => {
     await repo.findInviteeMembership(prisma, 'c1', 'u2', 'accepted');
     await repo.declineMembership(prisma, 'm1', now);
     await repo.findSchedulePage({ actorUserId: 'u1', where: {}, direction: 'asc', take: 10 });
+    // creatorName comes from the same findMany (relation select), not a per-row lookup
+    expect(prisma.commitment.findMany).toHaveBeenCalledTimes(1);
+    expect(prisma.commitment.findMany).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        select: expect.objectContaining({ creator: { select: { displayName: true } } }),
+      }),
+    );
   });
 });
 
@@ -580,6 +592,7 @@ describe('ScheduleQueryService', () => {
       version: 1,
       scheduleChangedAt: null,
       cancelledAt: null,
+      creator: { displayName: 'Minh' },
       memberships: [{ role: 'creator', checkIn: null, outcome: null }],
       _count: { memberships: 1 },
     });
@@ -592,6 +605,7 @@ describe('ScheduleQueryService', () => {
     const page1 = await svc.getSchedule(actor, { scope: 'upcoming', status: 'scheduled', q: 'Algo', limit: 2 });
     expect(page1.items).toHaveLength(2);
     expect(page1.nextCursor).toBe('c2');
+    expect(page1.items.map((item) => item.creatorName)).toEqual(['Minh', 'Minh']);
     expect(repo.findSchedulePage).toHaveBeenCalledWith(
       expect.objectContaining({ direction: 'asc', take: 3 }),
     );

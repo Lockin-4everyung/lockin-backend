@@ -501,6 +501,11 @@ describe('AllExceptionsFilter, Interceptors, Pipe & Validator', () => {
     expect(redactSensitiveUrl('/api/v1/invitations/by-token/abc123?x=1')).toBe(
       '/api/v1/invitations/by-token/[REDACTED]?x=1',
     );
+    expect(redactSensitiveUrl('/invite/abc123')).toBe('/invite/[REDACTED]');
+    expect(redactSensitiveUrl('/invite/abc123?utm=mail')).toBe('/invite/[REDACTED]?utm=mail');
+    expect(redactSensitiveUrl('/api/v1/me/invitations/abc123/respond')).toBe(
+      '/api/v1/me/invitations/abc123/respond',
+    );
 
     const logSpy = jest.spyOn(Logger.prototype, 'log').mockImplementation(() => undefined);
     const warnSpy = jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);

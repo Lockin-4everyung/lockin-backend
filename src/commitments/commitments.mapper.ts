@@ -145,6 +145,7 @@ export class CommitmentsMapper {
     return {
       id: row.id,
       creatorId: row.creatorId,
+      creatorName: row.creator.displayName,
       purpose: row.purpose,
       startsAt: row.startsAt.toISOString(),
       endsAt: row.endsAt.toISOString(),

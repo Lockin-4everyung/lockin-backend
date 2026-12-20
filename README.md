@@ -34,7 +34,7 @@ lockin-backend/
 │   ├── auth/                  # Email OTP, JWT AuthGuard (APP_GUARD + @Public), refresh token rotation
 │   ├── users/                 # Profile (/api/v1/me)
 │   ├── commitments/           # CRUD commitment, cancel, withdraw, Repository, Mapper, ScheduleQueryService
-│   ├── invitations/           # Pending inbox, preview/respond by token, resend cooldown
+│   ├── invitations/           # Pending inbox, preview/respond by token or ID, /invite/:token page, resend cooldown
 │   ├── participation/         # Check-in window classification & self-report outcome
 │   ├── mail/                  # MailService, MailOutboxService, MailTemplateService, transports/
 │   ├── common/                # Error codes, AllExceptionsFilter, Sentry, EtagInterceptor, RequestContextInterceptor, Pipes, Decorators, IdempotencyService, TokenCryptoService
@@ -128,7 +128,7 @@ Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
 | `INVITE_TOKEN_SECRET` | Dùng theo `JWT_ACCESS_SECRET` ở dev | **Bắt buộc ≥ 32 ký tự** ở `production`; không đổi nếu chưa migrate link cũ |
 | `JWT_ACCESS_TTL_SECONDS` | `900` (15 phút) | Thời hạn Access Token |
 | `JWT_REFRESH_TTL_SECONDS` | `2592000` (30 ngày) | Thời hạn Refresh Token |
-| `INVITE_LINK_BASE_URL` | `lockin://invite` | Base URL deep link mời tham gia |
+| `INVITE_LINK_BASE_URL` | `lockin://invite` | Base URL link mời gửi trong email (server ghép `<base>/<token>`). **Production nên đặt `https://<host>/invite`** để Gmail/Zalo bấm được; trang `GET /invite/:token` sẽ mở app qua `lockin://invite/<token>` |
 | `MAILJET_API_KEY` / `MAILJET_SECRET_KEY` | Rỗng | Gửi email qua Mailjet Send API v3.1 (HTTPS 443 — khuyên dùng trên Render Free vì chặn cổng SMTP) |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Rỗng | Cấu hình SMTP thật (dùng khi không đặt Mailjet API) |
 | `MAIL_CAPTURE_FILE` | Rỗng | Chỉ hoạt động ở non-production; ghi mail ra JSONL để dev/test |
@@ -159,18 +159,20 @@ Xem danh sách đầy đủ trong [`.env.example`](./.env.example).
 
 ## 5. Tổng quan API (`/api/v1`)
 
-Mọi route (trừ `/health*`, `/api/v1/auth/otp/*`, `/api/v1/auth/refresh`) đều yêu cầu header `Authorization: Bearer <accessToken>`.
+Mọi route (trừ `/health*`, `/invite/:token`, `/api/v1/auth/otp/*`, `/api/v1/auth/refresh`) đều yêu cầu header `Authorization: Bearer <accessToken>`.
 
 | Nhóm | Đường dẫn | Chức năng |
 | --- | --- | --- |
 | **Health** | `GET /health`, `GET /health/live`, `GET /health/ready` | Liveness & readiness probes (không gắn prefix version) |
+| **Invite page** | `GET /invite/:token` | Trang HTML công khai (không gắn prefix, không cần đăng nhập) chuyển link mời https sang app `lockin://invite/<token>`; token sai định dạng → `404` |
 | **Auth** | `POST /api/v1/auth/otp/request`, `POST /api/v1/auth/otp/verify` | Gửi & xác thực email OTP 6 số (tối đa 5 lần sai) |
 | **Auth** | `POST /api/v1/auth/refresh`, `POST /api/v1/auth/logout` | Xoay vòng refresh token (có reuse detection) & đăng xuất |
 | **Users** | `GET /api/v1/me`, `PATCH /api/v1/me` | Xem và cập nhật `displayName` |
 | **Commitments** | `POST /api/v1/commitments`, `GET /api/v1/commitments/:id`, `PATCH /api/v1/commitments/:id` | Tạo, xem (`ETag`/`304`), cập nhật buổi học (yêu cầu `version`) |
 | **Commitments** | `POST /api/v1/commitments/:id/cancel`, `POST /api/v1/commitments/:id/withdraw` | Hủy buổi (creator) hoặc rút lui sau đổi lịch (invitee) |
-| **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`) |
+| **Schedule** | `GET /api/v1/schedule` | Lịch sắp tới / lịch sử, hỗ trợ `scope`, `status`, `filter`, `q`, `cursor`, `limit` (`ETag`/`304`); mỗi item có `creatorName` (tên hiển thị người tạo, `null` nếu chưa đặt) |
 | **Invitations** | `GET /api/v1/me/invitations?status=pending` | Hộp thư lời mời còn hạn của tài khoản đăng nhập |
+| **Invitations** | `GET /api/v1/me/invitations/:invitationId`, `POST /api/v1/me/invitations/:invitationId/respond` | Xem & trả lời lời mời từ danh sách theo `id` (cùng nội dung, luật, mã lỗi và idempotency như luồng theo token; chỉ đúng email được mời) |
 | **Invitations** | `GET /api/v1/invitations/by-token/:token`, `POST /api/v1/invitations/by-token/:token/respond` | Xem & trả lời (`accept` / `decline`) theo đúng email được mời |
 | **Invitations** | `POST /api/v1/commitments/:id/invitations/:invitationId/resend` | Gửi lại email mời (cooldown 60 giây) |
 | **Participation** | `POST /api/v1/commitments/:id/check-in`, `POST /api/v1/commitments/:id/outcome` | Điểm danh (`startsAt - 5m` đến `< endsAt`) & báo `left_early` / `completed` |
@@ -194,5 +196,6 @@ npm test
 - **CI/CD (`.github/workflows/ci.yml`)**: Tự động chạy trên mọi PR và push vào `main`: `format:check` → `build` → `prisma:deploy` (PostgreSQL 17 service container) → `test:cov` (upload coverage artifact + job summary) → `test:e2e`. Khi push vào `main` pass toàn bộ test, job `deploy` sẽ kích hoạt `RENDER_DEPLOY_HOOK_URL` (nếu đã cấu hình trong GitHub Secrets).
 - **Deploy production**: `AppConfigModule` sẽ từ chối khởi động (fail-fast) nếu thiếu `DATABASE_URL`, `JWT_ACCESS_SECRET` hoặc `INVITE_TOKEN_SECRET` (hoặc secret < 32 ký tự / dùng giá trị mẫu). Xem cấu hình triển khai mẫu tại [`render.yaml`](./render.yaml) và [`Dockerfile`](./Dockerfile).
   - **Bắt buộc cấu hình dịch vụ gửi email thật** trên production: dùng **Mailjet HTTPS API (`MAILJET_API_KEY`, `MAILJET_SECRET_KEY`, `MAIL_FROM`)** trên Render Free (vì Render Free chặn cổng SMTP 25/465/587), hoặc dùng `SMTP_*` trên VPS/paid plan.
-  - Cấu hình `SENTRY_DSN` để theo dõi lỗi 5xx; mọi URL chứa invite token đều được che (`[REDACTED]`) trước khi log hoặc gửi lên Sentry.
+  - Đặt `INVITE_LINK_BASE_URL=https://<host>/invite` để email mời chứa link https bấm được trong Gmail/Zalo; mặc định `lockin://invite` vẫn giữ nguyên cho môi trường dev/test.
+  - Cấu hình `SENTRY_DSN` để theo dõi lỗi 5xx; mọi URL chứa invite token (`/invitations/by-token/*`, `/invite/*`) đều được che (`[REDACTED]`) trước khi log hoặc gửi lên Sentry.
   - Nếu chạy trên free-tier (vd Render Free), có thể ping định kỳ `GET /health/live` (không truy vấn DB) để hạn chế cold start trong giai đoạn đánh giá/demo.

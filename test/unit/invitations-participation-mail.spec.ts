@@ -163,6 +163,144 @@ describe('InvitationsService', () => {
   });
 });
 
+describe('InvitationsService by invitation ID', () => {
+  const invitee: AuthUser = { userId: 'u2', email: 'friend@hcmut.edu.vn' };
+  const startsAt = new Date(Date.now() + 3_600_000);
+  const endsAt = new Date(Date.now() + 7_200_000);
+  const activeSlot = {
+    id: 'inv-1',
+    commitmentId: 'c1',
+    membershipId: 'm2',
+    commitment: {
+      purpose: 'Study DB',
+      startsAt,
+      endsAt,
+      displayTimezone: 'Asia/Ho_Chi_Minh',
+      creator: { displayName: null },
+    },
+  };
+
+  function setup() {
+    const tx = {
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      invitation: { findFirst: jest.fn(), findUnique: jest.fn() },
+      membership: { update: jest.fn().mockResolvedValue({}) },
+    };
+    const prisma = { invitation: { findFirst: jest.fn() } } as unknown as PrismaService;
+    const commands = {
+      execute: jest.fn(async ({ handler }) => ({
+        statusCode: 200,
+        body: await handler(tx, new Date()),
+        replayed: false,
+      })),
+    } as unknown as IdempotencyService;
+    const service = new InvitationsService(
+      new InvitationsRepository(prisma),
+      commands,
+      {} as MailOutboxService,
+      new MailTemplateService(),
+      tokenCrypto,
+    );
+    return { tx, prisma, commands, service };
+  }
+
+  it('previews only an active slot bound to the signed-in email', async () => {
+    const { prisma, service } = setup();
+    (prisma.invitation.findFirst as jest.Mock).mockResolvedValueOnce(activeSlot);
+    const preview = await service.previewById(invitee, 'inv-1');
+    expect(preview).toEqual({
+      inviterName: 'LockIn member',
+      purpose: 'Study DB',
+      startsAt: startsAt.toISOString(),
+      endsAt: endsAt.toISOString(),
+      displayTimezone: 'Asia/Ho_Chi_Minh',
+      policy: { respondBefore: startsAt.toISOString() },
+    });
+    const where = (prisma.invitation.findFirst as jest.Mock).mock.calls[0][0].where;
+    expect(where).toMatchObject({
+      id: 'inv-1',
+      targetEmail: invitee.email,
+      revokedAt: null,
+      expiresAt: { gt: expect.any(Date) },
+      membership: { response: 'pending' },
+      commitment: { cancelledAt: null, inviteLink: { revokedAt: null } },
+    });
+
+    // Wrong email / expired / answered all resolve to no row -> INVITE_UNAVAILABLE 404
+    (prisma.invitation.findFirst as jest.Mock).mockResolvedValueOnce(null);
+    await expect(service.previewById(invitee, 'inv-1')).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+      response: expect.objectContaining({ code: 'INVITE_UNAVAILABLE' }),
+    });
+  });
+
+  it('responds under the same command, lock and re-check as the token flow', async () => {
+    const { tx, commands, service } = setup();
+
+    tx.invitation.findUnique.mockResolvedValueOnce(null);
+    await expect(service.respondById(invitee, 'missing', 'accept')).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+    });
+
+    tx.invitation.findUnique.mockResolvedValueOnce({ commitmentId: 'c1' });
+    tx.invitation.findFirst.mockResolvedValueOnce(null);
+    await expect(service.respondById(invitee, 'inv-1', 'accept')).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+    });
+    expect(tx.membership.update).not.toHaveBeenCalled();
+
+    tx.invitation.findUnique.mockResolvedValueOnce({ commitmentId: 'c1' });
+    tx.invitation.findFirst.mockResolvedValueOnce(activeSlot);
+    const declined = await service.respondById(invitee, 'inv-1', 'decline', 'idem-1');
+    expect(declined).toMatchObject({ commitmentId: 'c1', response: 'declined' });
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(tx.invitation.findFirst).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ id: 'inv-1', targetEmail: invitee.email }),
+      }),
+    );
+    expect(tx.membership.update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 'm2' },
+        data: expect.objectContaining({ response: 'declined', userId: 'u2' }),
+      }),
+    );
+    expect(commands.execute).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        command: 'respond_invitation',
+        requestId: 'idem-1',
+        payload: { invitationId: 'inv-1', action: 'decline' },
+      }),
+    );
+  });
+
+  it('replays a stored receipt only while the slot still belongs to the actor', async () => {
+    const { tx, commands, service } = setup();
+    const stored = { commitmentId: 'c1', response: 'accepted', respondedAt: startsAt.toISOString() };
+    (commands.execute as jest.Mock).mockImplementation(async ({ onReplayCheck }) => {
+      await onReplayCheck(tx, new Date());
+      return { statusCode: 200, body: stored, replayed: true };
+    });
+
+    tx.invitation.findFirst.mockResolvedValueOnce({ id: 'inv-1' });
+    expect(await service.respondById(invitee, 'inv-1', 'accept', 'idem-2')).toEqual(stored);
+    expect(tx.invitation.findFirst).toHaveBeenLastCalledWith({
+      where: {
+        id: 'inv-1',
+        targetEmail: invitee.email,
+        revokedAt: null,
+        membership: { userId: 'u2' },
+        commitment: { cancelledAt: null, inviteLink: { revokedAt: null } },
+      },
+    });
+
+    tx.invitation.findFirst.mockResolvedValueOnce(null);
+    await expect(service.respondById(invitee, 'inv-1', 'accept', 'idem-2')).rejects.toMatchObject({
+      status: HttpStatus.NOT_FOUND,
+    });
+  });
+});
+
 describe('ParticipationService', () => {
   const actor: AuthUser = { userId: 'u1', email: 'u1@hcmut.edu.vn' };
 

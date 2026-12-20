@@ -84,6 +84,8 @@ describe('HTTP Controllers delegation', () => {
       listPending: jest.fn().mockResolvedValue({ items: [] }),
       preview: jest.fn().mockResolvedValue({ purpose: 'OS' }),
       respond: jest.fn().mockResolvedValue({ response: 'accepted' }),
+      previewById: jest.fn().mockResolvedValue({ purpose: 'OS' }),
+      respondById: jest.fn().mockResolvedValue({ response: 'declined' }),
       resend: jest.fn().mockResolvedValue({ sent: true }),
     } as unknown as InvitationsService;
     const participationService = {
@@ -97,6 +99,8 @@ describe('HTTP Controllers delegation', () => {
     await iCtrl.listPending(actor, { status: 'pending' });
     await iCtrl.preview(actor, 'tok');
     await iCtrl.respond(actor, 'tok', { action: 'accept' }, 'idem-5');
+    await iCtrl.previewById(actor, 'inv-1');
+    await iCtrl.respondById(actor, 'inv-1', { action: 'decline' }, 'idem-by-id');
     await iCtrl.resend(actor, 'c1', 'inv-1', 'idem-resend');
     await pCtrl.checkIn(actor, 'c1', 'idem-6');
     await pCtrl.reportOutcome(actor, 'c1', { value: 'completed' }, 'idem-7');
@@ -104,6 +108,8 @@ describe('HTTP Controllers delegation', () => {
     expect(invitationsService.listPending).toHaveBeenCalledWith(actor);
     expect(invitationsService.preview).toHaveBeenCalledWith(actor, 'tok');
     expect(invitationsService.respond).toHaveBeenCalledWith(actor, 'tok', 'accept', 'idem-5');
+    expect(invitationsService.previewById).toHaveBeenCalledWith(actor, 'inv-1');
+    expect(invitationsService.respondById).toHaveBeenCalledWith(actor, 'inv-1', 'decline', 'idem-by-id');
     expect(invitationsService.resend).toHaveBeenCalledWith(actor, 'c1', 'inv-1', 'idem-resend');
     expect(participationService.checkIn).toHaveBeenCalledWith(actor, 'c1', 'idem-6');
     expect(participationService.reportOutcome).toHaveBeenCalledWith(actor, 'c1', 'completed', 'idem-7');
